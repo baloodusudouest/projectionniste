@@ -1,0 +1,165 @@
+"""Analyse d'un film (pré-filtre ffprobe, puis zones utiles L5 par dovi_tool) et moteur de fond.
+
+Le film n'est jamais ouvert en écriture : ffprobe et dovi_tool le lisent, et leurs fichiers temporaires vont dans
+<données>/travail/<film>, effacé après chaque film (et purgé au démarrage). Un film à la fois, priorité basse.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import maison
+from .base import Base, maintenant
+from .config import Config
+from .outils import ErreurOutil, extraire_l5, sonder_video
+from .parcours import ErreurParcours, parcourir
+from .regles import decider, lire_presets
+
+journal = logging.getLogger("projectionniste")
+
+TACHE_PARCOURS = "parcours-quotidien"
+TACHE_ANALYSE = "analyse"
+PERIODE_PARCOURS_S = 86400
+DOSSIER_TRAVAIL = "travail"
+
+
+def purger_travail(data: Path) -> None:
+    """Au démarrage : efface les restes d'une analyse interrompue."""
+    racine = data / DOSSIER_TRAVAIL
+    if racine.is_dir():
+        shutil.rmtree(racine, ignore_errors=True)
+
+
+def analyser(film: Path, data: Path) -> dict:
+    """Analyse un film, du plus léger au plus lourd. Rend le résultat à enregistrer :
+    {etat, raisons, largeur, hauteur, codec, profil, compat, images, plages_l5, duree_s}.
+    Un outil qui échoue donne « echec » avec un message masqué (maison.message_erreur), jamais une exception."""
+    debut = time.monotonic()
+    res: dict = {"etat": "echec", "raisons": [], "largeur": None, "hauteur": None, "codec": None, "profil": None,
+                 "compat": None, "images": None, "plages_l5": None}
+    travail = None
+    try:
+        # 1. Pré-filtre sans lecture complète
+        sonde = sonder_video(film)
+        res.update(codec=sonde["codec"], largeur=sonde["largeur"], hauteur=sonde["hauteur"])
+        dv = sonde["dv"]
+        if sonde["codec"] != "hevc":
+            res.update(etat="non_pris_en_charge", raisons=[f"Codec {sonde['codec'] or 'inconnu'} : seul HEVC est pris en charge."])
+        elif dv is None:
+            res.update(etat="sans_dv", raisons=["Pas de configuration Dolby Vision dans le fichier."])
+        else:
+            res.update(profil=dv["profil"], compat=dv["compat"])
+            if dv["el"] or dv["profil"] != 8:
+                # 2. profils 5, 7, 10 ou couche d'amélioration : hors périmètre (tout autre profil que 8 aussi)
+                motif = ("avec couche d'amélioration" if dv["el"]
+                         else f"profil {dv['profil']}" if dv["profil"] is not None else "profil inconnu")
+                res.update(etat="non_pris_en_charge", raisons=[f"Dolby Vision {motif} : seul le profil 8.1 est pris en charge."])
+            elif dv["compat"] != 1:
+                libelle = f"8.{dv['compat']}" if dv["compat"] is not None else "8 (compatibilité inconnue)"
+                res.update(etat="a_verifier", raisons=[f"Dolby Vision profil {libelle} : seul le 8.1 est analysé, à vérifier à la main."])
+            else:
+                # 3. profil 8.1 : lecture complète de la RPU, dans le dossier de travail
+                (data / DOSSIER_TRAVAIL).mkdir(parents=True, exist_ok=True)
+                travail = Path(tempfile.mkdtemp(prefix="film-", dir=data / DOSSIER_TRAVAIL))
+                export, images = extraire_l5(film, travail)
+                res.update(images=images, plages_l5=export)
+                # 4. décision, avec ses raisons
+                etat, raisons = decider(sonde["largeur"], sonde["hauteur"], lire_presets(export))
+                res.update(etat=etat, raisons=raisons)
+    except ErreurOutil as exc:
+        res.update(etat="echec", raisons=[maison.message_erreur(exc)])
+    except Exception as exc:                        # noqa: BLE001 — un film en échec ne doit jamais arrêter la file
+        journal.warning("analyse en échec (%s)", type(exc).__name__)
+        res.update(etat="echec", raisons=[maison.message_erreur(exc)])
+    finally:
+        if travail is not None:
+            shutil.rmtree(travail, ignore_errors=True)
+    res["duree_s"] = round(time.monotonic() - debut, 2)
+    return res
+
+
+class ParcoursEnCours(Exception):
+    """Un parcours est déjà en train de tourner."""
+
+
+class Moteur:
+    """Les deux tâches de fond : le parcours (au démarrage, puis une fois par jour, ou à la demande) et l'analyse
+    (un film à la fois, dans un fil, priorité basse)."""
+
+    def __init__(self, base: Base, cfg: Config):
+        self.base = base
+        self.cfg = cfg
+        self._reveil = asyncio.Event()
+        self._verrou_parcours = threading.Lock()
+        self.dernier_parcours: dict | None = None
+        self.en_cours_depuis: str | None = None
+
+    def reveiller(self) -> None:
+        self._reveil.set()
+
+    # ---------------------------------------------------------------- parcours
+
+    def _parcours_bloquant(self, relancer_echecs: bool) -> dict:
+        if not self._verrou_parcours.acquire(blocking=False):
+            raise ParcoursEnCours("Un parcours est déjà en cours.")
+        try:
+            compte = parcourir(self.base, self.cfg.films_root, relancer_echecs=relancer_echecs)
+            self.dernier_parcours = {"le": maintenant(), **compte}
+            return compte
+        finally:
+            self._verrou_parcours.release()
+
+    async def parcours(self, relancer_echecs: bool = False) -> dict:
+        """Un parcours (dans un fil) ; réveille l'analyse s'il y a du travail. Compté dans la tâche quotidienne."""
+        async with maison.TACHES.tour_async(TACHE_PARCOURS):
+            compte = await asyncio.to_thread(self._parcours_bloquant, relancer_echecs)
+        self.reveiller()
+        return compte
+
+    async def boucle_parcours(self) -> None:
+        while True:
+            try:
+                await self.parcours()
+            except ParcoursEnCours:
+                pass
+            except ErreurParcours as exc:
+                journal.warning("parcours impossible : %s", exc)
+            except Exception as exc:                  # noqa: BLE001 — la boucle quotidienne ne meurt pas d'un tour raté
+                journal.warning("parcours en échec (%s)", maison.message_erreur(exc))
+            await asyncio.sleep(PERIODE_PARCOURS_S)
+
+    # ---------------------------------------------------------------- analyse
+
+    def _analyser_suivant(self) -> bool:
+        """Prend le prochain film en attente, l'analyse, enregistre. Faux s'il n'y en avait pas."""
+        ligne = self.base.prendre_suivant()
+        if ligne is None:
+            self.en_cours_depuis = None
+            return False
+        self.en_cours_depuis = maintenant()
+        try:
+            resultat = analyser(Path(ligne["chemin"]), self.cfg.data)
+            self.base.enregistrer_resultat(ligne["id"], ligne["taille"], ligne["mtime_ns"], resultat)
+        finally:
+            self.en_cours_depuis = None
+        return True
+
+    async def boucle_analyse(self) -> None:
+        while True:
+            self._reveil.clear()
+            try:
+                while True:
+                    async with maison.TACHES.tour_async(TACHE_ANALYSE):     # un tour par film : « ok » dès le premier
+                        fait = await asyncio.to_thread(self._analyser_suivant)
+                    if not fait:
+                        break
+            except Exception as exc:                  # noqa: BLE001 — base illisible, disque plein… : on réessaie plus tard
+                journal.warning("analyse interrompue (%s)", maison.message_erreur(exc))
+                await asyncio.sleep(60)
+                continue
+            await self._reveil.wait()

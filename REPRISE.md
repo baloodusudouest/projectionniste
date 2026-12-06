@@ -1,0 +1,42 @@
+# Reprise — Projectionniste
+
+Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
+
+## État (07/12/2026) — 0.1.0 : palier 1, lecture seule
+
+Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_tool), rapport, écrans Salle, À traiter, Connexion, Réglages. 179 tests verts en local (un sauté en root : sous-dossier illisible, qui tourne en CI). **Jamais essayé sur la vraie installation** : ni l'image Docker (pas de démon pour la construire à l'écriture de cette version), ni les films réels, ni la durée réelle d'analyse sur le NAS, ni `ionice` sous DSM, ni l'ordre de grandeur de la RPU extraite d'un gros film.
+
+## Où est quoi
+
+- `app/regles.py` : décision (pure) ; `app/outils.py` : ffprobe, dovi_tool, versions, priorité basse ; `app/analyse.py` : analyse d'un film et `Moteur` (parcours quotidien, boucle d'analyse) ; `app/parcours.py` : liste des `.mkv` et exclusions ; `app/base.py` : SQLite ; `app/main.py` : routes. `app/maison.py`, `app/auth.py` et `frontend/src/lib/services/` sont communs et signés : ne pas les retoucher ici.
+- `tests/fabrique.py` fabrique de vrais petits fichiers Dolby Vision (x265, `dovi_tool generate`, `inject-rpu`, mkvmerge). `tests/test_ecriture.py` prouve que rien n'est écrit sous `FILMS_ROOT`.
+
+## Prochaine étape
+
+1. Déployer l'image dans la stack (service `projectionniste`, port 8109, `FILMS_ROOT` en `:ro`, **après** publication de l'image), laisser tourner le parcours complet, noter la durée et la liste réelle des films touchés.
+2. Critère 10 du dossier : le film recadré témoin et le film à format variable témoin (originaux) doivent sortir « à corriger ».
+3. **Règle de sortie du palier 1** : si seule une poignée de films est touchée, les corriger avec la sonde et s'arrêter. Sinon, palier 2 (correction sur bouton, dossier § 7).
+
+## Décisions prises en construisant (à valider)
+
+- ffprobe, pas `mkvmerge -J`, pour le pré-filtre (mkvmerge n'expose pas la configuration Dolby Vision).
+- Tout profil autre que 8 est « non pris en charge » ; profil 8 avec couche d'amélioration aussi ; 8.2 et 8.4 « à vérifier ».
+- Les échecs d'analyse ne sont relus qu'au bouton « Relancer le parcours », pas chaque nuit.
+- Un parcours ne retire rien si la racine est illisible, vide alors qu'on connaît des films (volume non monté), ou si un sous-dossier n'a pas pu être lu.
+- Lecture seule toujours vraie au palier 1 : `PROJECTIONNISTE_LECTURE_SEULE` est sans effet avant le palier 2.
+- Aucun réglage d'usage au palier 1 ; sauvegarde de l'Anneau et « Restaurer » branchées sur une liste vide.
+- Service de Connexion `dossier-films` : à inscrire dans la liste fermée du coffre (Format — 9 Fiches Connexion).
+- Copie nocturne de la base à 02:30 : `maison.HEURES_COPIE` (socle) ne connaît pas Projectionniste, un créneau doit y être réservé (`app/main.py`, `HEURE_COPIE`).
+- Couleur : rouge velours `#a11734` (à ajouter au tableau de `docs/format.md` du socle).
+- Versions apt de ffmpeg et mkvtoolnix **non figées** (arguments `FFMPEG_APT_VERSION` et `MKVTOOLNIX_APT_VERSION` du Dockerfile, vides) : elles sont celles de l'image Debian à la construction, affichées dans les journaux et dans Réglages. dovi_tool 2.3.4 est figé avec sa somme SHA-256.
+
+## Pièges
+
+- **Un fichier ne se lit jamais en entier par le pré-filtre** : seul `dovi_tool extract-rpu` lit tout le fichier (environ 3 min pour 13 Go mesuré par la sonde, 25 min de travail complet avec la correction). Il tourne à priorité basse et un film à la fois.
+- **`dovi_tool` écrit dans le dossier de travail** `<données>/travail/film-…`, jamais à côté du film (`FILMS_ROOT` est en lecture seule). Effacé après chaque film, purgé au démarrage.
+- **Root contourne les droits** : le test d'écriture refusée relance l'analyse comme `nobody` quand la suite tourne en root ; en CI le compte n'est pas root.
+- **Le registre `main.SERVICES` est global au module** : les tests le vident entre deux démarrages (`tests/aides.py`), sinon un résultat « répond » de 30 s reste d'un test à l'autre.
+- **Un test d'écran qui change l'état de la démonstration le remet** (le serveur est partagé entre PC et iPhone) : « Relancer le parcours » remet en file l'échec d'analyse de la démonstration.
+- `maison.TACHES` et la dernière copie vivent en mémoire : jamais `--workers` > 1 dans uvicorn.
+- Les fichiers creux (`os.truncate`) donnent aux films de démonstration leur taille sans l'espace disque.
+- La version est écrite dans `app/__init__.py`, `frontend/package.json` (et `package-lock.json`) et le texte du test d'écran (« Projectionniste 0.1.0 ») ; les chercher tous.

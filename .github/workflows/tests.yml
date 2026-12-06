@@ -1,0 +1,58 @@
+# Tests de l'API, des vrais petits fichiers Dolby Vision et de l'écran, à chaque push et pull request
+name: Tests
+on:
+  push:
+    branches-ignore: [main]   # sur main, docker.yml appelle ces tests avant de publier
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  # Même version et même somme de contrôle que le Dockerfile (ARG DOVI_TOOL_VERSION et DOVI_TOOL_SHA256)
+  DOVI_TOOL_VERSION: "2.3.4"
+  DOVI_TOOL_SHA256: "1844258e13c26607b32224bf1fa82b595d3b35949f5467405fda560daad32b3f"
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # Les outils dont les tests fabriquent de vrais fichiers Dolby Vision : ffmpeg (x265, ffprobe), mkvmerge, dovi_tool.
+      # Le test d'écriture refusée et la fabrique tournent ici : un outil absent ferait SAUTER ces tests, donc on le vérifie.
+      - name: Outils de lecture des films
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg mkvtoolnix
+          curl -fsSL -o /tmp/dovi_tool.tar.gz "https://github.com/quietvoid/dovi_tool/releases/download/${DOVI_TOOL_VERSION}/dovi_tool-${DOVI_TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${DOVI_TOOL_SHA256}  /tmp/dovi_tool.tar.gz" | sha256sum -c -
+          sudo tar xzf /tmp/dovi_tool.tar.gz -C /usr/local/bin ./dovi_tool
+          dovi_tool --version && mkvmerge --version | head -1 && ffprobe -version | head -1
+          ffmpeg -hide_banner -encoders | grep -q libx265
+      # Interface compilée et navigateur : tests d'écran
+      - run: cd frontend && npm ci && npx vite build
+      - run: pip install -r requirements-dev.txt && python -m playwright install --with-deps chromium
+      # -rs : les tests sautés sont listés ; aucun ne doit l'être ici (les outils et le navigateur sont installés,
+      # et le compte du runner n'est pas root : tous les tests tournent)
+      - name: Tests
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs | tee /tmp/pytest.txt
+          if grep -E "^SKIPPED" /tmp/pytest.txt; then echo "Des tests ont été sautés : outil ou navigateur absent ?"; exit 1; fi
+
+  interface:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: cd frontend && npm ci && npx vite build

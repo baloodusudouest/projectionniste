@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn-svelte/tailwind.css";
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Thème de Projectionniste (socle 0.12.4) : minimalisme chaleureux, toujours sombre.
+   Couleur de l'appli : rouge velours de rideau de cinéma (pas d'or : l'or est à l'Anneau).
+   Couleurs déjà prises : docs/format.md, § 1.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/* Toujours sombre : « dark: » s'applique partout (comme l'Anneau) */
+@custom-variant dark {
+  @media all {
+    @slot;
+  }
+}
+
+:root {
+  color-scheme: dark;
+  --app: oklch(0.46 0.17 17);             /* rouge velours (#a11734) : fond des boutons et des tuiles d'attention */
+  --app-contraste: oklch(0.96 0.02 80);   /* crème posé sur le rouge (contraste 6,6 : 1) */
+
+  --radius: 0.75rem;
+  --background: #151311;
+  --foreground: #f2ece2;
+  --card: #1f1c19;
+  --card-foreground: var(--foreground);
+  --popover: #25211d;
+  --popover-foreground: var(--foreground);
+  --primary: var(--app);
+  --primary-foreground: var(--app-contraste);
+  --secondary: #2a2521;
+  --secondary-foreground: var(--foreground);
+  --muted: #2a2521;
+  --muted-foreground: #a89e91;
+  --accent: #2a2521;
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.72 0.18 22);
+  --border: oklch(1 0 0 / 0.1);
+  --input: oklch(1 0 0 / 0.16);
+  --ring: oklch(0.66 0.17 17);              /* anneau de focus : le rouge velours éclairci, lisible sur le fond sombre */
+  --valide: oklch(0.78 0.14 155);
+  --attention: oklch(0.82 0.13 85);           /* « à vérifier » : ambre, jamais la couleur de l'appli */
+  --rouge-texte: oklch(0.72 0.16 17);         /* le rouge de l'appli en texte sur fond sombre (le fond --app y serait trop sombre) */
+}
+
+
+@theme inline {
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-valide: var(--valide);
+  --color-attention: var(--attention);
+  --color-rouge-texte: var(--rouge-texte);
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  button { cursor: pointer; }
+  /* Listes déroulantes (socle 0.12.2) : la liste ouverte est dessinée par le navigateur et, sur PC (Windows),
+     garde un fond clair malgré color-scheme: dark tout en reprenant le texte clair de l'appli : illisible.
+     On donne aux choix le fond et le texte des menus. */
+  select option, select optgroup { background-color: var(--popover); color: var(--popover-foreground); }
+  select optgroup { font-weight: 600; }
+  select option:disabled { color: var(--muted-foreground); }
+  /* Animation sobre : rien ne bouge si l'appareil demande de réduire les animations */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  }
+}
+
+@layer components {
+  /* Titre d'écran : grand, fin, serré. C'est la signature typographique du socle. */
+  .titre { font-size: 2rem; line-height: 1.1; font-weight: 300; letter-spacing: -0.035em; }
+  .etiquette { font-size: 0.72rem; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-foreground); }
+  .chiffre { font-weight: 300; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+}

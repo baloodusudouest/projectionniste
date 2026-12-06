@@ -1,0 +1,20 @@
+# Service projectionniste à placer dans la stack homelab.yml (Portainer).
+# Les variables viennent des « Environment variables » de la stack (voir .env.example). Aucune valeur ici.
+# Palier 1 (0.1.0) : lecture seule. Le dossier des films est monté en `:ro`, au même chemin que sur le NAS (comme Plex) :
+# le noyau interdit toute écriture dans les films, quoi que fasse l'appli.
+services:
+  projectionniste:
+    image: ghcr.io/baloodusudouest/projectionniste:${PROJECTIONNISTE_VERSION:-latest}
+    container_name: projectionniste
+    restart: unless-stopped
+    ports:
+      - "${PORT_PROJECTIONNISTE:-8109}:8109"      # réseau local et Tailscale uniquement
+    environment:
+      - TZ=${TZ}
+      - MAISON_PASSWORD=${MAISON_PASSWORD}                 # mot de passe commun à toutes les applis (12 caractères au moins)
+      - MAISON_JETON=${MAISON_JETON:-}                     # jeton commun : l'Anneau lit /externe/sauvegarde ; vide = porte fermée
+      - ANNEAU_CLE=${ANNEAU_CLE:-}                         # l'Anneau lit la fiche « Connexion » ; vide = porte fermée
+      - FILMS_ROOT=${FILMS_ROOT}                           # racine du parcours : le même chemin que dans Plex
+    volumes:
+      - ${FILMS_ROOT}:${FILMS_ROOT}:ro                     # les films : lecture seule
+      - ${DOCKER_ROOT}/projectionniste:/data               # base SQLite, fichiers de travail, copies de la base
