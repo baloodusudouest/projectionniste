@@ -1,7 +1,9 @@
 <script>
   // « Réglages » : ce qui n'est pas un service. Version, versions des outils, mode lecture seule, « Relancer le parcours »,
   // « Restaurer les réglages » (motif commun, docs/format.md § 8 : l'Anneau garde une copie de nuit), déconnexion.
-  // Palier 1 : aucun réglage d'usage (le parcours et les règles sont fixes) ; la restauration est là pour le premier à venir.
+  // Palier 1 : aucun réglage d'usage (le parcours et les règles sont fixes). 0.1.1 (audit du 12/12/2026) : le bloc
+  // « Restaurer les réglages » ne s'affiche qu'à partir du premier réglage d'usage (format.md : pas de tuile « à venir ») ;
+  // le code et l'API restent prêts.
   import { onMount } from 'svelte'
   import { api } from '$lib/api.js'
   import { Button } from '$lib/components/ui/button/index.js'
@@ -12,6 +14,7 @@
   // Nom affiché de chaque réglage d'usage (aucun au palier 1)
   const NOMS = {}
   const nom = (cle) => NOMS[cle] ?? cle
+  const AVEC_REGLAGES = Object.keys(NOMS).length > 0
 
   // ------------------------------------------------------------ outils et parcours
   let resume = $state(null)
@@ -99,7 +102,7 @@
 
   onMount(() => {
     lireResume()
-    lireDates()
+    if (AVEC_REGLAGES) lireDates()
   })
 </script>
 
@@ -162,10 +165,11 @@
     {/if}
   </section>
 
+  {#if AVEC_REGLAGES}
   <section class="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Restaurer les réglages">
     <div>
       <h2 class="text-lg font-semibold">Restaurer les réglages</h2>
-      <p class="mt-1 text-sm text-muted-foreground">Reprendre les réglages d'un jour gardé par l'Anneau. Cette version n'a aucun réglage d'usage : la restauration est prête pour les prochains.</p>
+      <p class="mt-1 text-sm text-muted-foreground">Reprendre les réglages d'un jour gardé par l'Anneau.</p>
     </div>
     {#if dates === null}
       <p class="text-sm text-muted-foreground" role="status">Lecture des sauvegardes…</p>
@@ -212,6 +216,7 @@
       {#if messageRestaurer}<p class="text-sm" role="status">{messageRestaurer}</p>{/if}
     {/if}
   </section>
+  {/if}
 </div>
 
 <p class="mt-6 flex items-center justify-between gap-3 text-sm text-muted-foreground">

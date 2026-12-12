@@ -23,6 +23,8 @@ STATIQUE = Path(__file__).resolve().parents[1] / "app" / "static"
 pytestmark = pytest.mark.skipif(not (STATIQUE / "index.html").exists(),
                                 reason="interface non compilée (cd frontend && npx vite build)")
 
+from app import __version__ as VERSION  # noqa: E402
+
 MDP = "mot-de-passe-ecran"
 TAILLES = {"pc": {"width": 1366, "height": 900}, "iphone": {"width": 390, "height": 844}}
 GO = 1024 ** 3
@@ -237,7 +239,7 @@ def test_reglages_versions_lecture_seule_parcours_et_restauration(navigateur, ad
     assert "ffmpeg (ffprobe)" in outils.inner_text() and "mkvmerge" in outils.inner_text()
     page.get_by_role("region", name="Écriture").get_by_text("Lecture seule", exact=True).wait_for()
     assert "palier 1" in page.get_by_role("region", name="Écriture").inner_text()
-    page.get_by_text("Projectionniste 0.1.0").wait_for()
+    page.get_by_text(f"Projectionniste {VERSION}").wait_for()
     parcours = page.get_by_role("region", name="Parcours")
     parcours.get_by_role("button", name="Relancer le parcours").click()
     # « Relancer » remet aussi en file les échecs d'analyse (ici : 1) ; le serveur est partagé, on remet l'état d'avant
@@ -245,27 +247,11 @@ def test_reglages_versions_lecture_seule_parcours_et_restauration(navigateur, ad
     from app import main
     with main.ETAT["base"].transaction() as c:
         c.execute("UPDATE films SET etat = 'echec' WHERE titre = 'Film illisible (2030)'")
-    restaurer = page.get_by_role("region", name="Restaurer les réglages")
-    restaurer.locator("#date-sauvegarde").wait_for()
-    restaurer.get_by_text("Rien ne diffère des réglages actuels.").wait_for()
+    # 0.1.1 (audit du 12/12/2026) : aucun réglage d'usage, donc pas de bloc « Restaurer » vide
+    assert page.get_by_role("region", name="Restaurer les réglages").count() == 0
     sans_debordement(page)
     assert erreurs == []
     page.close()
-
-
-@pytest.mark.parametrize("taille", TAILLES)
-def test_restaurer_anneau_injoignable(navigateur, adresse, taille):
-    ANNEAU["panne"] = True
-    try:
-        page, erreurs = ouvrir(navigateur, adresse, taille, "reglages")
-        tuile = page.get_by_role("region", name="Restaurer les réglages")
-        tuile.get_by_text("L'Anneau ne répond pas").wait_for()
-        tuile.get_by_role("button", name="Réessayer").wait_for()
-        sans_debordement(page)
-        assert erreurs == []
-        page.close()
-    finally:
-        ANNEAU["panne"] = False
 
 
 @pytest.mark.parametrize("taille", TAILLES)

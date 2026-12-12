@@ -2,6 +2,8 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.1.1 (12 décembre 2026)** : bloc « Restaurer » masqué tant qu'il n'y a aucun réglage d'usage ; garde du socle 0.12.5, une adresse `/api`, `/ha`, `/externe` inconnue répond 404 (audit « 20 signes »). Jamais essayé sur la vraie installation.
+
 ## État (07/12/2026) — 0.1.0 : palier 1, lecture seule
 
 Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_tool), rapport, écrans Salle, À traiter, Connexion, Réglages. 179 tests verts en local (un sauté en root : sous-dossier illisible, qui tourne en CI). **Jamais essayé sur la vraie installation** : ni l'image Docker (pas de démon pour la construire à l'écriture de cette version), ni les films réels, ni la durée réelle d'analyse sur le NAS, ni `ionice` sous DSM, ni l'ordre de grandeur de la RPU extraite d'un gros film.

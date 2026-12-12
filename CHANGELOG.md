@@ -1,5 +1,9 @@
 # Journal des versions
 
+## 0.1.1 — 12 décembre 2026 (plus de bloc « Restaurer » vide ; adresses inconnues : 404)
+- **Réglages** (audit « 20 signes » du 12/12/2026) : le bloc « Restaurer les réglages » n'apparaît plus tant que l'appli n'a aucun réglage d'usage (c'était une tuile « à venir », que `format.md` interdit). Le code et `/api/restaurer` restent prêts : le bloc revient avec le premier réglage (`NOMS` dans `Reglages.svelte`). Test d'écran adapté.
+- **Garde du socle 0.12.5** (audit « 20 signes » du 12/12/2026) : `/api/…`, `/ha/…` ou `/externe/…` inconnue répond 404 en JSON « Adresse inconnue. » au lieu de la page d'accueil en 200 (l'écran restait sur « Lecture… »). Test `tests/test_adresses_inconnues.py`. **Jamais essayé sur la vraie installation.**
+
 ## 0.1.0 — 07/12/2026 — palier 1, lecture seule
 
 Première version, partie du socle des applis maison (0.12.4).
