@@ -157,3 +157,65 @@ Décisions prises en codant, sans réécrire ce qui précède :
 - **Estimation du palier 2** : 25 min pour 13 Go, avec des Go de 1024³ octets (comme la sonde).
 - **Couleur** : rouge velours `#a11734` (`oklch(0.46 0.17 17)`), texte crème posé dessus ; le focus utilise une variante plus claire, le rouge sombre n'étant pas assez contrasté sur le fond.
 
+
+---
+
+# Avenant — version 0.2.0 (12/12/2026) : classement fiable et palier 2
+
+Cadrage du 12/12/2026, après lecture du rapport réel de la 0.1.1 (3 413 films). Mode Évolution.
+
+## A. Constats du rapport réel
+- « Non pris en charge » mélangeait deux choses : environ 1 420 films sans Dolby Vision dans un autre codec que HEVC (H.264, VC-1, AV1, VP9, MPEG-2) et une quarantaine de vrais films DV hors périmètre (profil 7 avec couche d'amélioration, profil 5). Le codec était testé avant la présence de DV.
+- Sur 15 « à corriger », 9 ne l'étaient qu'à cause d'un écart d'un pixel (276/277, 0/1, 1/1, 1 px sur les côtés) : invisible sur la toile.
+- Sur 60 « à vérifier », 59 sont plein cadre avec une zone utile symétrique de format classique (42 px ≈ 1,85 ; 276 px ≈ 2,39) : probablement justes, sauf film à format variable avec zone utile fixe (cas du film témoin à format variable). Seule une mesure des bandes tranche.
+- 5 échecs : outil bloqué 6 h (file arrêtée d'autant), piste de sous-titres DVD abîmée qui fait échouer ffprobe, « Invalid PPS index », fichier illisible, DV annoncé sans RPU.
+- Règle de sortie du palier 1 : il reste une poignée de vrais cas. **Choix du propriétaire : palier 2 quand même** (il prépare le palier 3, Radarr en continu), dans une seule 0.2.0 avec le classement.
+
+## B. Classement (0.2.0)
+1. **Tolérance de 2 px** : une zone utile de 2 px ou moins compte pour nulle, et un écart de 2 px ou moins entre haut et bas (ou gauche et droite) n'est pas une asymétrie.
+2. **Sans DV d'abord** : la présence de la configuration DV est lue avant le codec. Pas de DV = « Sans DV », quel que soit le codec. DV dans un autre codec que HEVC (profil 9, 10…) = « Non pris en charge ».
+3. **DV annoncé sans RPU** = « Sans DV », raison écrite.
+4. **ffprobe** : en cas d'échec, second essai par `mkvmerge -J` (codec et dimensions) ; un fichier HEVC lu ainsi passe à dovi_tool, qui dit s'il y a du DV.
+5. **Délai de dovi_tool selon la taille** : 3 min par Go, 30 min au moins (au lieu de 6 h fixes).
+6. **Fichier illisible ou mal formé** (ffprobe et mkvmerge échouent, ou « Invalid PPS index ») : échec avec la raison « Fichier illisible ou mal formé : à retélécharger ».
+7. **Mesure des bandes** pour les films DV 8.1 que les règles donnent « à corriger » ou « à vérifier » : 20 instants répartis (5 % à 95 % de la durée) plus le milieu de chaque plage L5 (Ultron), `cropdetect` (arrondi 2 px, une mesure par image, médiane de 12 images) à chaque instant, à priorité basse. Mesures écartées : image de moins de la moitié de la hauteur ou de 90 % de la largeur (scènes sombres). À chaque instant, la zone utile en vigueur (plage L5 de l'image) est comparée aux bandes mesurées :
+   - la zone utile dépasse la bande mesurée de plus de 16 px en haut ou en bas à au moins un instant : **à corriger** (raison : instant et écart) ;
+   - sinon, avec au moins 5 mesures retenues : **DV correct** (raison : « bandes mesurées conformes à la zone utile ») ;
+   - moins de 5 mesures retenues : l'état des règles reste, raison « mesure impossible ».
+8. **Nouvelle analyse au changement de règles** : une version des règles est gardée dans la base. Quand elle change, sont remis en file : « à corriger », « à vérifier », « échec », « non pris en charge » d'un codec autre que HEVC.
+
+## C. Palier 2 — correction sur bouton
+- **Où** : bouton « Corriger… » sur la fiche d'un film « à corriger » (Salle et À traiter). Confirmation avec taille, durée estimée (45 min pour 13 Go : la sonde mesurait 25 min sans les contrôles) et place libre. Un film à la fois ; l'analyse est en pause pendant une correction.
+- **Refus** (raison affichée) : lecture seule ; une correction en cours ; une correction précédente en échec non acquittée (« Réarmer les corrections » dans Réglages) ; Plex non réglé ou film en lecture dans Plex ; corbeille `#recycle` absente ou fermée en écriture (essai réel d'écriture, jamais créée par l'appli) ; place insuffisante sur le volume des films (2,2 × la taille + 10 Go, revérifiée avant les étapes lourdes). Le bouton n'accepte qu'une demande JSON venue de l'écran de l'appli (`Origin`, `Sec-Fetch-Site`) avec la signature du film.
+- **Étapes** : relevé inode, taille, date → extraction de la piste vidéo et de ses horodatages (`mkvextract timestamps_v2`) dans le dossier de travail caché `<FILMS_ROOT>/.projectionniste/c-<n°>/` (même volume que les films) → RPU avec zone utile à zéro (`dovi_tool editor`, `{"active_area":{"crop":true}}` seule) → réinjection sans AUD (`inject-rpu --no-add-aud`) → remultiplexage avec les horodatages d'origine, toutes les autres pistes, chapitres et pièces jointes, et les réglages de langue, nom, drapeaux, durée par défaut, dimensions d'affichage, couleur et HDR du conteneur recopiés.
+- **Contrôles, tous obligatoires** : code de mkvmerge 0 (1 = avertissement : le film passe « à vérifier », rien n'est remplacé) ; `mkvmerge -J` normalisé identique (pistes, codecs, langues, noms, drapeaux, dimensions, chapitres, pièces jointes ; uid, statistiques et données privées exclus ; durée à 50 ms près) ; `framemd5` identiques piste par piste (piste, pts, taille, empreinte ; NAL 35 et 62 retirées des deux côtés) ; RPU relue dans la sortie identique octet pour octet à la RPU corrigée ; zone utile relue à 0 ; résumé `dovi_tool info` identique hors L5 ; nombre de RPU = nombre d'images.
+- **Remplacement** (arbitrage d'Ultron, 12/12/2026) : inode, taille et date relus (le moindre écart annule) ; lecture Plex revérifiée ; même volume (`st_dev`) ; mode et propriétaire de l'original recopiés sur la sortie (choix du propriétaire) ; **lien dur** de l'original dans `<FILMS_ROOT>/#recycle/<chemin relatif>` (`os.link`, suffixe daté si le nom existe déjà) ; intention notée en base ; puis `os.replace` de la sortie sur le chemin du film : **il n'y a jamais d'instant sans fichier au chemin du film** ; `fsync` du fichier et des dossiers ; date du lien dans la corbeille mise au jour de la correction (vidage par ancienneté, choix du propriétaire). Rien n'est jamais effacé : l'original reste dans la corbeille DSM, qui se vide selon ses réglages. Un lien symbolique, un fichier hors de `FILMS_ROOT`, dans un dossier caché ou dans la corbeille est refusé.
+- **Reprise au démarrage** : une correction notée « remplacement » est constatée faite (le chemin porte l'inode de la sortie) ou annulée (le second lien de l'original dans la corbeille est retiré) ; le dossier de travail est purgé.
+- **Après** : état « Corrigé » (date, durée), signature mise à jour (le parcours ne le reprend pas), actualisation partielle de Plex sur le dossier du film. Bouton « Vu au projecteur » sur un film corrigé ; compteur « n / 10 » dans la Salle (condition du palier 3).
+- **Échec** à n'importe quelle étape : travail effacé (dossier de travail et `.part`), original jamais touché, état « échec de correction » avec la raison, corrections bloquées jusqu'au réarmement. `.part` et dossier de travail purgés au démarrage.
+- **Journal des écritures** : une ligne par correction (date, film, résultat, chemin dans la corbeille), visible dans Réglages.
+
+## D. Plex
+- Nouvelles variables : `PROJECTIONNISTE_PLEX_URL` (adresse de Plex) et `PROJECTIONNISTE_PLEX_JETON` (X-Plex-Token, toujours en en-tête, jamais dans l'adresse). Jeton vide : les corrections sont refusées (on ne peut pas vérifier la lecture en cours).
+- Lecture en cours : `/status/sessions`, chemin du fichier comparé. Actualisation : section dont un dossier contient le film, `refresh?path=<dossier du film>`.
+- Tuile Connexion « Plex » (lit : sessions et bibliothèques ; écrit : actualisation d'un dossier).
+
+## E. Écrans
+- Salle : avec « Tous les états », les films à traiter d'abord (à corriger, échec de correction, à vérifier, échec), puis par titre. Nouvelle tuile « Corrigés » (avec n / 10 vus au projecteur).
+- Fiche : bouton « Corriger », ou raison du refus ; « Vu au projecteur » sur un corrigé.
+- Réglages : lecture seule (origine), « Réarmer les corrections », journal des corrections.
+
+## F. Stack
+- `FILMS_ROOT` monté **en écriture** (plus de `:ro`). `PROJECTIONNISTE_LECTURE_SEULE` vide dès le premier déploiement (choix du propriétaire) ; `MAISON_LECTURE_SEULE=oui` ou `PROJECTIONNISTE_LECTURE_SEULE=oui` coupent les corrections.
+
+## G. Critères de fin de la 0.2.0
+1. Règles : 276/277 et 0/1 → DV correct ; 282/4 recadré → à corriger ; H.264 sans DV → Sans DV ; AV1 DV → non pris en charge ; DV sans RPU → Sans DV.
+2. Mesure : fichier fabriqué plein cadre à format variable avec zone utile fixe → à corriger ; letterbox conforme → DV correct ; image sombre écartée.
+3. Changement de règles : les bons états repartent en file, les autres non.
+4. Correction d'un vrai petit fichier DV fabriqué : zone utile à 0, framemd5 identiques, original dans `#recycle`, nouveau fichier à la place, état Corrigé, Plex (faux service) actualisé.
+5. Chaque refus testé (lecture seule, Plex en lecture, sans corbeille, sans place, échec non acquitté) ; un fichier modifié pendant le travail annule le remplacement ; un contrôle rouge laisse l'original intact.
+6. En lecture seule, aucune écriture sous `FILMS_ROOT` (test existant étendu).
+7. Écrans PC et iPhone sans erreur ni débordement ; contrôles GitHub verts.
+
+## Jamais essayé sur la vraie installation (0.2.0)
+Le remplacement sur le NAS (corbeille DSM, `st_dev`, propriétaire), l'API Plex réelle, la durée de la mesure des bandes sur le J4125, la réaction de Radarr à un fichier remplacé.

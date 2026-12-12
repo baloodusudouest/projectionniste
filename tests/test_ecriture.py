@@ -113,7 +113,7 @@ ECRITURES = re.compile(r"\b(open\s*\(|write_text|write_bytes|\.write\s*\(|unlink
                        r"shutil\.(?:move|copy\w*|rm\w*|chown|make_archive)|truncate|mkdtemp|mkstemp)")
 
 
-@pytest.mark.parametrize("fichier", ["parcours.py", "outils.py", "regles.py"])
+@pytest.mark.parametrize("fichier", ["parcours.py", "outils.py", "regles.py", "plex.py"])
 def test_le_code_qui_touche_aux_films_n_ecrit_nulle_part(fichier):
     source = (APP / fichier).read_text(encoding="utf-8")
     sans_commentaires = "\n".join(ligne.split("#")[0] for ligne in source.splitlines())
@@ -127,7 +127,7 @@ def test_analyse_n_ecrit_que_dans_le_dossier_de_travail_des_donnees():
     lignes = [ligne.strip() for ligne in source.splitlines() if ECRITURES.search(ligne.split("#")[0])
               and not ligne.strip().startswith(('"', "'"))]
     attendu = {"shutil.rmtree(racine, ignore_errors=True)", "(data / DOSSIER_TRAVAIL).mkdir(parents=True, exist_ok=True)",
-               "travail = Path(tempfile.mkdtemp(prefix=\"film-\", dir=data / DOSSIER_TRAVAIL))",
+               "return Path(tempfile.mkdtemp(prefix=\"film-\", dir=data / DOSSIER_TRAVAIL))",
                "shutil.rmtree(travail, ignore_errors=True)"}
     assert set(lignes) <= attendu, set(lignes) - attendu
     assert "film" not in "".join(re.findall(r"rmtree\((\w+)", source)), "rmtree ne vise jamais le film"

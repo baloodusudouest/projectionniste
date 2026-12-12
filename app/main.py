@@ -23,13 +23,14 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, maison, outils, regles
+from . import __version__, correction, maison, outils, regles
 from .analyse import (TACHE_ANALYSE, TACHE_PARCOURS, PERIODE_PARCOURS_S, Moteur, ParcoursEnCours,
                       purger_travail)
 from .auth import COMMUN, DUREE, Sessions, en_https
 from .base import NOM_BASE, Base
 from .config import APPLI, Config, charger
 from .parcours import ErreurParcours
+from .plex import Plex
 
 ETAT: dict = {}
 PUBLIQUES = ("/api/connexion", "/api/session")
@@ -40,8 +41,9 @@ journal = logging.getLogger("projectionniste")
 HEURE_COPIE = "02:30"
 DOSSIER_COPIES = "copies"
 
-# Estimation du palier 2 : 25 minutes de travail pour 13 Go (mesuré par la sonde 0.0.1 sur le DS1520+).
-MINUTES_POUR_13_GO = 25
+# Estimation d'une correction : 45 minutes pour 13 Go. La sonde 0.0.1 mesurait 25 min sur le DS1520+ sans les
+# contrôles ; la 0.2.0 relit en plus deux fois le film (framemd5) et la sortie (RPU) : estimation revue (Ultron, constat 15).
+MINUTES_POUR_13_GO = 45
 OCTETS_PAR_GO = 1024 ** 3
 
 # ---------------------------------------------------------------- réglages d'usage (contrat 2)
@@ -51,6 +53,7 @@ REGLAGES_DEFAUTS: dict = {}
 REGLAGES_VARIABLES: dict = {}
 EXCLUS_SAUVEGARDE: tuple[str, ...] = ()
 JOUR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TACHE_CORRECTION = "correction"
 
 
 def _fichier_generation(cfg: Config) -> Path:
@@ -76,9 +79,16 @@ async def cycle(app: FastAPI):
     purger_travail(cfg.data)                       # restes d'une analyse interrompue
     base = Base(cfg.data / NOM_BASE)
     remises = base.remettre_en_file()              # une analyse « en cours » quand l'appli s'est arrêtée : retour en file
+    remises += base.appliquer_version_regles(regles.VERSION_REGLES)   # règles changées : les états concernés repartent
     if remises:
         journal.warning("%d analyse(s) interrompue(s) remise(s) en file", remises)
+    for message in correction.reprendre(base, cfg.films_root):   # correction interrompue : terminée ou annulée
+        journal.warning("reprise : %s", message)
     moteur = Moteur(base, cfg)
+    plex = ETAT.get("plex") or Plex(cfg.plex_url, cfg.plex_jeton)       # les tests y mettent un faux Plex
+    atelier = correction.Atelier(base, cfg, plex, moteur.verrou_lourd)
+    moteur.en_pause = lambda: atelier.en_cours is not None
+    ETAT.update(plex=plex, atelier=atelier)
     ETAT.update(cfg=cfg, sessions=Sessions(APPLI, cfg.password, _lire_generation(cfg)),
                 demarrage=datetime.now().astimezone(), debut=time.monotonic(), base=base, moteur=moteur,
                 versions=await asyncio.to_thread(outils.versions))
@@ -87,6 +97,7 @@ async def cycle(app: FastAPI):
     ETAT.setdefault("lire_anneau", None)           # les tests y mettent un faux Anneau (argument lire= de maison)
     maison.TACHES.declarer(TACHE_PARCOURS, PERIODE_PARCOURS_S)
     maison.TACHES.declarer(TACHE_ANALYSE, type="demande")
+    maison.TACHES.declarer(TACHE_CORRECTION, type="demande")
     taches: list[asyncio.Task] = []
     if cfg.taches_de_fond:
         taches = [asyncio.create_task(moteur.boucle_parcours()), asyncio.create_task(moteur.boucle_analyse()),
@@ -135,10 +146,24 @@ def _essai_films() -> tuple[bool, str]:
 
 SERVICES.ajouter(
     "dossier-films", "Dossier des films", genre="exterieur",
-    lit="La liste des fichiers .mkv (nom, taille, date) et, pour chaque film Dolby Vision, ses zones utiles L5.",
-    ecrit="Rien : le dossier est monté en lecture seule (palier 1).",
+    lit="La liste des fichiers .mkv (nom, taille, date), et pour chaque film Dolby Vision ses zones utiles L5 et ses bandes.",
+    ecrit="Sur ton bouton seulement : le film corrigé à la place de l'original, l'original dans la corbeille #recycle, "
+          "et un dossier de travail caché .projectionniste.",
     regle=lambda: bool("cfg" in ETAT and ETAT["cfg"].films_root), reglage="FILMS_ROOT",
     essai=_essai_films,
+)
+
+
+def _essai_plex() -> tuple[bool, str]:
+    return ETAT["plex"].essai()
+
+
+SERVICES.ajouter(
+    "plex", "Plex", genre="exterieur",
+    lit="Les lectures en cours (pour ne jamais remplacer un film qu'on regarde) et la liste des bibliothèques.",
+    ecrit="Après une correction : l'actualisation du dossier du film.",
+    regle=lambda: bool("plex" in ETAT and ETAT["plex"].regle), reglage="PROJECTIONNISTE_PLEX_URL, PROJECTIONNISTE_PLEX_JETON",
+    essai=_essai_plex,
 )
 # Monté APRÈS la garde : le dernier middleware ajouté passe en premier (la garde ne voit pas ces deux routes).
 maison.monter_services(app, SERVICES, lambda r: "sessions" in ETAT and ETAT["sessions"].connecte(r.cookies))
@@ -218,7 +243,8 @@ def _film(ligne) -> dict:
             "largeur": ligne["largeur"], "hauteur": ligne["hauteur"], "codec": ligne["codec"],
             "profil": profil_libelle, "images": ligne["images"], "plages": plages,
             "etat": ligne["etat"], "etat_libelle": regles.ETATS.get(ligne["etat"], ligne["etat"]),
-            "raisons": raisons, "duree_s": ligne["duree_s"], "analyse_le": ligne["analyse_le"]}
+            "raisons": raisons, "duree_s": ligne["duree_s"], "analyse_le": ligne["analyse_le"],
+            "signature": f"{ligne['taille']}-{ligne['mtime_ns']}", "vu_projecteur": ligne["vu_projecteur"]}
 
 
 @app.get("/api/films")
@@ -242,10 +268,13 @@ def resume():
         "compteurs": c,
         "total": sum(c.values()),
         "en_cours": {"titre": cours["titre"], "depuis": moteur.en_cours_depuis} if cours else None,
-        # Estimation du palier 2 : films à corriger, place qu'ils pèsent, durée à 25 min pour 13 Go
+        # Estimation : films à corriger, place qu'ils pèsent, durée à 45 min pour 13 Go
         "estimation": {"a_corriger": c.get("a_corriger", 0), "go": round(go, 1),
                        "minutes": round(go * MINUTES_POUR_13_GO / 13)},
         "outils": ETAT["versions"],
+        "corrections": {"vus_projecteur": base.nombre_vus_projecteur(), "objectif_vus": 10,
+                        "bloquees": ETAT["atelier"].bloque(), "en_cours": ETAT["atelier"].en_cours,
+                        "refus": ETAT["atelier"].refus_generaux() if not ETAT["atelier"].en_cours else []},
         "dossier_lisible": _racine_lisible(ETAT["cfg"]),
         "dernier_parcours": moteur.dernier_parcours,
     }
@@ -260,6 +289,100 @@ async def relancer_parcours():
         raise HTTPException(409, str(exc)) from exc
     except ErreurParcours as exc:
         raise HTTPException(503, str(exc)) from exc
+
+
+# ================================================================ corrections (palier 2)
+
+def _meme_origine(request: Request) -> None:
+    """Le bouton ne part que de l'écran de l'appli (constat 13 d'Ultron) : JSON exigé, et Origin / Sec-Fetch-Site
+    refusés s'ils montrent un autre site."""
+    if not (request.headers.get("content-type") or "").startswith("application/json"):
+        raise HTTPException(415, "JSON attendu.")
+    # Sec-Fetch-Site est posé par le navigateur lui-même : fiable même derrière Tailscale Serve ou un relais qui
+    # réécrit Host. Sans lui (vieux navigateur, programme), on compare Origin et Host.
+    site = request.headers.get("sec-fetch-site")
+    if site:
+        if site not in ("same-origin", "none"):
+            raise HTTPException(403, "Demande venue d'un autre site : refusée.")
+        return
+    origine = request.headers.get("origin")
+    if origine:
+        hote = origine.split("://", 1)[-1].split("/", 1)[0]
+        if hote != request.headers.get("host"):
+            raise HTTPException(403, "Demande venue d'un autre site : refusée.")
+
+
+def _minutes(taille: int) -> int:
+    return max(1, round(taille / OCTETS_PAR_GO * MINUTES_POUR_13_GO / 13))
+
+
+@app.get("/api/films/{film_id}/correction")
+def voir_correction(film_id: int):
+    """Ce que montre la confirmation : refus éventuels, taille, durée estimée, place libre."""
+    film = ETAT["base"].film(film_id)
+    if film is None:
+        raise HTTPException(404, "Film inconnu.")
+    cfg = ETAT["cfg"]
+    refus = ETAT["atelier"].refus(film)
+    libre = correction.place_libre(cfg.films_root) if cfg.films_root and _racine_lisible(cfg) else None
+    return {"refus": refus, "possible": not refus, "taille": film["taille"], "minutes": _minutes(film["taille"]),
+            "libre": libre, "signature": f"{film['taille']}-{film['mtime_ns']}"}
+
+
+@app.post("/api/films/{film_id}/corriger")
+async def lancer_correction(film_id: int, request: Request):
+    _meme_origine(request)
+    try:
+        corps = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON illisible.") from None
+    if not isinstance(corps, dict):
+        raise HTTPException(400, "Objet JSON attendu.")
+    base: Base = ETAT["base"]
+    atelier: correction.Atelier = ETAT["atelier"]
+    film = base.film(film_id)
+    if film is None:
+        raise HTTPException(404, "Film inconnu.")
+    if str(corps.get("signature", "")) != f"{film['taille']}-{film['mtime_ns']}":
+        raise HTTPException(409, "Le film a changé depuis l'affichage : recharge la page.")
+    refus = await asyncio.to_thread(atelier.refus, film)
+    if refus:
+        raise HTTPException(409, " ".join(refus))
+    cid = atelier.preparer(film)
+
+    async def tache():
+        try:
+            async with maison.TACHES.tour_async(TACHE_CORRECTION):
+                await asyncio.to_thread(atelier.executer, film, cid)
+        except Exception as exc:                      # noqa: BLE001 — déjà noté par l'atelier
+            journal.warning("correction en erreur (%s)", maison.message_erreur(exc))
+        finally:
+            ETAT["moteur"].reveiller()                # l'analyse reprend
+
+    ETAT.setdefault("corrections_en_vol", set()).add(asyncio.create_task(tache()))
+    return {"ok": True, "correction": cid, "minutes": _minutes(film["taille"])}
+
+
+@app.post("/api/films/{film_id}/vu")
+def vu_au_projecteur(film_id: int, request: Request):
+    _meme_origine(request)
+    if not ETAT["base"].marquer_vu(film_id):
+        raise HTTPException(409, "Seul un film corrigé peut être noté « vu au projecteur ».")
+    return {"ok": True, "vus": ETAT["base"].nombre_vus_projecteur()}
+
+
+@app.get("/api/corrections")
+def journal_corrections():
+    return {"corrections": [{k: r[k] for k in ("id", "titre", "debut", "fin", "etat", "etape", "message", "duree_s", "plex")}
+                            for r in ETAT["base"].corrections()],
+            "bloquees": ETAT["atelier"].bloque()}
+
+
+@app.post("/api/corrections/rearmer")
+def rearmer_corrections(request: Request):
+    _meme_origine(request)
+    ETAT["atelier"].rearmer()
+    return {"ok": True}
 
 
 # ================================================================ réglages (contrat 2)

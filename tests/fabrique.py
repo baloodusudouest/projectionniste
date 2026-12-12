@@ -33,12 +33,20 @@ class Fabrique:
         self._bases: dict[tuple, Path] = {}
         self._n = 0
 
-    def base_hevc(self, largeur: int, hauteur: int, transfert: str = "smpte2084") -> Path:
-        cle = (largeur, hauteur, transfert)
+    def base_hevc(self, largeur: int, hauteur: int, transfert: str = "smpte2084",
+                  bandes: tuple[int, int, int] | None = None) -> Path:
+        """bandes = (haut, bas, jusqu'à l'image n) : vraies bandes noires peintes sur les n premières images
+        (n = IMAGES : tout le film ; n < IMAGES : film à format variable, plein cadre ensuite)."""
+        cle = (largeur, hauteur, transfert, bandes)
         if cle not in self._bases:
-            sortie = self.dossier / f"base-{largeur}x{hauteur}-{transfert}.hevc"
+            sortie = self.dossier / f"base-{largeur}x{hauteur}-{transfert}-{len(self._bases)}.hevc"
+            filtre = f"testsrc2=size={largeur}x{hauteur}:rate=24000/1001"
+            if bandes:
+                h, b, n = bandes
+                filtre += (f",drawbox=x=0:y=0:w=iw:h={h}:color=black:t=fill:enable='lt(n,{n})'"
+                           f",drawbox=x=0:y=ih-{b}:w=iw:h={b}:color=black:t=fill:enable='lt(n,{n})'")
             _lancer(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                     f"testsrc2=size={largeur}x{hauteur}:rate=24000/1001", "-frames:v", str(IMAGES), "-c:v", "libx265",
+                     filtre, "-frames:v", str(IMAGES), "-c:v", "libx265",
                      "-pix_fmt", "yuv420p10le", "-x265-params",
                      f"log-level=error:colorprim=bt2020:transfer={transfert}:colormatrix=bt2020nc", "-f", "hevc", str(sortie)],
                     self.dossier)
@@ -65,8 +73,9 @@ class Fabrique:
         return rpu
 
     def film(self, chemin: Path, largeur: int, hauteur: int, *, l5: list[tuple[int, int]] | None = None, dv: bool = True,
-             profil: str = "8.1", codec: str = "hevc") -> Path:
-        """Fabrique un .mkv de IMAGES images à `chemin`. dv=False : HEVC sans Dolby Vision ; codec « mpeg4 » : pas HEVC."""
+             profil: str = "8.1", codec: str = "hevc", bandes: tuple[int, int, int] | None = None) -> Path:
+        """Fabrique un .mkv de IMAGES images à `chemin`. dv=False : HEVC sans Dolby Vision ; codec « mpeg4 » : pas HEVC ;
+        bandes : vraies bandes noires peintes dans l'image (voir base_hevc)."""
         chemin = Path(chemin)
         chemin.parent.mkdir(parents=True, exist_ok=True)
         if codec != "hevc":
@@ -75,7 +84,7 @@ class Fabrique:
                     self.dossier)
             return chemin
         transfert = "arib-std-b67" if profil == "8.4" else "smpte2084"
-        base = self.base_hevc(largeur, hauteur, transfert)
+        base = self.base_hevc(largeur, hauteur, transfert, bandes)
         flux = base
         if dv:
             flux = self.dossier / f"dv-{self._n + 1}.hevc"

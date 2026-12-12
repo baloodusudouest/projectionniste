@@ -44,15 +44,14 @@ def test_api_fermee_sans_connexion(client):
     assert client.get("/api/session").json()["connecte"] is False
 
 
-def test_lecture_seule_toujours_vraie_au_palier_1(client, monkeypatch):
-    monkeypatch.setenv("PROJECTIONNISTE_LECTURE_SEULE", "non")
-    monkeypatch.setenv("MAISON_LECTURE_SEULE", "non")
-    connecter(client)
-    s = client.get("/api/session").json()
-    assert s["lecture_seule"] is True and s["origine_lecture_seule"] == "palier 1"
+def test_lecture_seule_par_variable_au_palier_2(monkeypatch):
+    """0.2.0 : la lecture seule suit PROJECTIONNISTE_LECTURE_SEULE, sinon MAISON_LECTURE_SEULE ; vide = écriture permise."""
     from app.config import charger
     monkeypatch.setenv("MAISON_PASSWORD", MOT_DE_PASSE)
-    assert charger().lecture_seule is True
+    for propre, commune, attendu in (("", "", False), ("oui", "", True), ("", "oui", True), ("non", "oui", False)):
+        monkeypatch.setenv("PROJECTIONNISTE_LECTURE_SEULE", propre)
+        monkeypatch.setenv("MAISON_LECTURE_SEULE", commune)
+        assert charger().lecture_seule is attendu, (propre, commune)
 
 
 def test_parcours_puis_films_filtre_et_recherche(client):
@@ -65,7 +64,7 @@ def test_parcours_puis_films_filtre_et_recherche(client):
                                        "edits": {"0-59": 0, "60-99": 1}}})
     poser_resultat(client, "correct", "Film B (2030)")
     tout = client.get("/api/films").json()
-    assert tout["total"] == 3 and [f["titre"] for f in tout["films"]] == ["Autre C (2030)", "Film A (2030)", "Film B (2030)"]
+    assert tout["total"] == 3 and [f["titre"] for f in tout["films"]] == ["Film A (2030)", "Autre C (2030)", "Film B (2030)"]  # à traiter d'abord
     a = next(f for f in tout["films"] if f["titre"] == "Film A (2030)")
     assert a["etat"] == "a_corriger" and a["etat_libelle"] == "À corriger" and a["profil"] == "8.1"
     assert [p["libelle"] for p in a["plages"]] == ["37/37", "0/0"] and [p["images"] for p in a["plages"]] == [60, 40]
@@ -87,7 +86,7 @@ def test_resume_compteurs_estimation_et_outils(client):
     poser_resultat(client, "a_corriger", "Film B (2030)", taille=13 * go)
     s = client.get("/api/resume").json()
     assert s["compteurs"]["a_corriger"] == 2 and s["compteurs"]["en_attente"] == 1 and s["total"] == 3
-    assert s["estimation"] == {"a_corriger": 2, "go": 26.0, "minutes": 50}          # 25 min pour 13 Go
+    assert s["estimation"] == {"a_corriger": 2, "go": 26.0, "minutes": 90}          # 45 min pour 13 Go (0.2.0)
     assert s["en_cours"] is None and s["version"] == __version__ and s["lecture_seule"] is True
     assert set(s["outils"]) == {"dovi_tool", "mkvmerge", "ffprobe"}
     assert s["dossier_lisible"] is True and s["dernier_parcours"]["nouveaux"] == 3
@@ -129,7 +128,7 @@ def test_outils_versions_dans_resume_et_service(client, monkeypatch):
     connecter(client)
     fiche = client.get("/api/maison/services").json()["services"][0]
     assert fiche["id"] == "dossier-films" and fiche["nom"] == "Dossier des films" and fiche["etat"] == "relie"
-    assert "Rien" in fiche["ecrit"] and fiche["reglage"] is None
+    assert "bouton" in fiche["ecrit"] and "corbeille" in fiche["ecrit"] and fiche["reglage"] is None
 
 
 def test_service_dossier_des_films_voyant_et_nombre(tmp_path, racine):

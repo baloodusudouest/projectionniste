@@ -1,15 +1,17 @@
 <script>
   // « Salle » : l'écran d'ouverture. Le geste répété est de regarder où en est le stock : compteurs par état en tuiles
-  // (une tuile filtre la liste), film en cours d'analyse, estimation du travail du palier 2, puis la liste filtrable.
+  // (une tuile filtre la liste), film en cours d'analyse, corrections (en cours, estimation, vus au projecteur),
+  // puis la liste filtrable (à traiter d'abord avec « Tous les états »).
   import { dureeMinutes, nombre, pluriel } from '$lib/format.js'
   import ListeFilms from '$lib/ListeFilms.svelte'
 
   let { resume, erreur = '', ondeconnecte } = $props()
 
-  // Les six états qui comptent, dans l'ordre de ce qu'on veut voir d'abord
+  // Les états qui comptent, dans l'ordre de ce qu'on veut voir d'abord
   const TUILES = [
     { etat: 'a_corriger', nom: 'À corriger', accent: true },
     { etat: 'a_verifier', nom: 'À vérifier' },
+    { etat: 'corrige', nom: 'Corrigés' },
     { etat: 'correct', nom: 'DV correct' },
     { etat: 'sans_dv', nom: 'Sans DV' },
     { etat: 'non_pris_en_charge', nom: 'Non pris en charge' },
@@ -30,6 +32,7 @@
   const k = $derived(resume?.compteurs ?? {})
   const attente = $derived((k.en_attente ?? 0) + (k.en_cours ?? 0))
   const estimation = $derived(resume?.estimation)
+  const corrections = $derived(resume?.corrections)
 </script>
 
 <header class="mb-5">
@@ -44,7 +47,7 @@
 {:else if !resume}
   <p class="text-sm text-muted-foreground" role="status">Lecture de la salle…</p>
 {:else}
-  <div class="grid grid-cols-3 gap-3 md:grid-cols-6 md:gap-4" role="group" aria-label="Films par état">
+  <div class="grid grid-cols-3 gap-3 md:grid-cols-4 lg:grid-cols-7 md:gap-4" role="group" aria-label="Films par état">
     {#each TUILES as t}
       {@const n = k[t.etat] ?? 0}
       <button
@@ -81,18 +84,28 @@
       {/if}
     </section>
 
-    <section class="flex min-w-0 flex-col gap-2 rounded-2xl border bg-card p-5" aria-label="Estimation du travail du palier 2">
-      <h2 class="etiquette">Si on les corrigeait (palier 2)</h2>
-      {#if estimation && estimation.a_corriger > 0}
+    <section class="flex min-w-0 flex-col gap-2 rounded-2xl border bg-card p-5" aria-label="Corrections">
+      <h2 class="etiquette">Corrections</h2>
+      {#if corrections?.en_cours}
+        <p class="break-words text-lg font-medium">{corrections.en_cours.titre}</p>
+        <p class="text-sm text-muted-foreground">En cours : {corrections.en_cours.etape}. L'analyse attend la fin de la correction.</p>
+      {:else if estimation && estimation.a_corriger > 0}
         <p class="text-lg font-medium">
-          {nombre(estimation.a_corriger)} {pluriel(estimation.a_corriger, 'film', 'films')}, {nombre(estimation.go)} Go
+          {nombre(estimation.a_corriger)} {pluriel(estimation.a_corriger, 'film', 'films')} à corriger, {nombre(estimation.go)} Go
         </p>
         <p class="text-sm text-muted-foreground">
-          Environ {dureeMinutes(estimation.minutes)} de travail, à 25 min pour 13 Go (mesure de la sonde). Rien n'est corrigé dans cette version.
+          Environ {dureeMinutes(estimation.minutes)} de travail en tout, à 45 min pour 13 Go, un film à la fois : bouton « Corriger… » sur chaque film.
         </p>
       {:else}
         <p class="text-lg font-medium">Rien à corriger</p>
-        <p class="text-sm text-muted-foreground">Aucun film « à corriger » pour l'instant. Rien n'est corrigé dans cette version.</p>
+      {/if}
+      {#if corrections}
+        <p class="text-sm text-muted-foreground">
+          Vus au projecteur : {nombre(corrections.vus_projecteur)} / {corrections.objectif_vus} (condition du passage en continu).
+        </p>
+        {#if !corrections.en_cours && corrections.refus?.length}
+          <p class="text-sm text-attention">{corrections.refus[0]}</p>
+        {/if}
       {/if}
     </section>
   </div>

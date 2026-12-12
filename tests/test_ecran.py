@@ -48,6 +48,7 @@ DEMO = {
     "Film sans Dolby Vision (2030)": ("sans_dv", 1920, 1080, None, None, None, 5, "Pas de configuration Dolby Vision dans le fichier."),
     "Film ancien codec (2030)": ("non_pris_en_charge", 1280, 720, None, None, None, 2, "Codec mpeg4 : seul HEVC est pris en charge."),
     "Film illisible (2030)": ("echec", None, None, None, None, None, 1, "ffprobe a échoué (code 1) : Invalid data found when processing input"),
+    "Film corrigé (2030)": ("corrige", 3840, 1600, 8, 1, L5_ZERO, 12, "Zone utile remise à zéro le 12/12/2030 en 40 min ; original dans la corbeille #recycle du dossier des films."),
     "Film profil sept (2030)": ("non_pris_en_charge", 3840, 2160, 7, 6, None, 40, "Dolby Vision profil 7 : seul le profil 8.1 est pris en charge."),
     "Film en cours (2030)": ("en_cours", None, None, None, None, None, 30, ""),
     "Film en attente (2030)": ("en_attente", None, None, None, None, None, 11, ""),
@@ -143,14 +144,16 @@ def test_salle_compteurs_film_en_cours_estimation_et_liste(navigateur, adresse, 
     assert page.get_by_role("heading", level=1).inner_text() == "Salle"
     groupe = page.get_by_role("group", name="Films par état")
     groupe.get_by_role("button", name="À corriger : 2").wait_for()
-    for nom in ("À vérifier : 1", f"DV correct : {2 + REMPLISSAGE}", "Sans DV : 1", "Non pris en charge : 2", "Échecs d'analyse : 1"):
+    for nom in ("À vérifier : 1", "Corrigés : 1", f"DV correct : {2 + REMPLISSAGE}", "Sans DV : 1", "Non pris en charge : 2", "Échecs d'analyse : 1"):
         groupe.get_by_role("button", name=nom).wait_for()
     cours = page.get_by_role("region", name="Analyse en cours")
     cours.get_by_text("Film en cours (2030)").wait_for()
     assert "1 autre en attente" in cours.inner_text()
-    estimation = page.get_by_role("region", name="Estimation du travail du palier 2")
-    estimation.get_by_text("2 films, 39 Go").wait_for()                   # 13 + 26 Go
-    assert "1 h 15" in estimation.inner_text().replace("\u202f", " ").replace("\u00a0", " ")                            # 39 Go × 25/13 = 75 min
+    estimation = page.get_by_role("region", name="Corrections")
+    estimation.get_by_text("2 films à corriger, 39 Go").wait_for()        # 13 + 26 Go
+    texte = estimation.inner_text().replace("\u202f", " ").replace("\u00a0", " ")
+    assert "2 h 15" in texte                                              # 39 Go × 45/13 = 135 min
+    assert "Vus au projecteur : 0 / 10" in texte and "Lecture seule" in texte   # démonstration en lecture seule
     liste = page.get_by_role("list", name="Films")
     liste.wait_for()
     assert liste.locator("li").count() == 100                             # première page
@@ -220,7 +223,7 @@ def test_connexion_dossier_des_films(navigateur, adresse, taille):
     page, erreurs = ouvrir(navigateur, adresse, taille, "connexion")
     page.get_by_role("heading", name="Dossier des films").wait_for()
     carte = page.locator("article", has=page.get_by_role("heading", name="Dossier des films"))
-    assert "Rien" in carte.inner_text() and "lecture seule" in carte.inner_text()
+    assert "bouton" in carte.inner_text() and "corbeille" in carte.inner_text()
     carte.get_by_role("button", name="Vérifier").click()
     carte.get_by_text("Répond", exact=True).wait_for()
     carte.get_by_text(f"Lisible, {TOTAL} fichiers vus.").wait_for()   # le voyant et le nombre de fichiers vus
@@ -238,7 +241,8 @@ def test_reglages_versions_lecture_seule_parcours_et_restauration(navigateur, ad
     outils.get_by_text("dovi_tool", exact=True).wait_for()
     assert "ffmpeg (ffprobe)" in outils.inner_text() and "mkvmerge" in outils.inner_text()
     page.get_by_role("region", name="Écriture").get_by_text("Lecture seule", exact=True).wait_for()
-    assert "palier 1" in page.get_by_role("region", name="Écriture").inner_text()
+    assert "aucune correction" in page.get_by_role("region", name="Écriture").inner_text()
+    page.get_by_role("region", name="Journal des corrections").get_by_text("Aucune correction pour l'instant.").wait_for()
     page.get_by_text(f"Projectionniste {VERSION}").wait_for()
     parcours = page.get_by_role("region", name="Parcours")
     parcours.get_by_role("button", name="Relancer le parcours").click()
@@ -249,6 +253,28 @@ def test_reglages_versions_lecture_seule_parcours_et_restauration(navigateur, ad
         c.execute("UPDATE films SET etat = 'echec' WHERE titre = 'Film illisible (2030)'")
     # 0.1.1 (audit du 12/12/2026) : aucun réglage d'usage, donc pas de bloc « Restaurer » vide
     assert page.get_by_role("region", name="Restaurer les réglages").count() == 0
+    sans_debordement(page)
+    assert erreurs == []
+    page.close()
+
+
+@pytest.mark.parametrize("taille", TAILLES)
+def test_corriger_refuse_en_lecture_seule_et_vu_au_projecteur(navigateur, adresse, taille):
+    page, erreurs = ouvrir(navigateur, adresse, taille, "a-traiter")
+    liste = page.get_by_role("list", name="Films")
+    film = liste.locator("li", has=page.get_by_text("Film recadré (2030)", exact=True))
+    film.get_by_role("button", name="Corriger…").click()
+    refus = film.get_by_role("list", name="Correction impossible")
+    refus.wait_for()
+    assert "Lecture seule" in refus.inner_text()
+    assert film.get_by_role("button", name="Corriger maintenant").count() == 0
+    film.get_by_role("button", name="Fermer").click()
+    sans_debordement(page)
+    page.goto(adresse + "/#/salle")
+    page.get_by_role("group", name="Films par état").get_by_role("button", name="Corrigés : 1").click()
+    corrige = page.get_by_role("list", name="Films").locator("li", has=page.get_by_text("Film corrigé (2030)", exact=True))
+    corrige.get_by_role("button", name="Vu au projecteur").wait_for()
+    assert "corbeille #recycle" in corrige.inner_text()
     sans_debordement(page)
     assert erreurs == []
     page.close()

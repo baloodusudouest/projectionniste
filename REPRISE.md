@@ -2,7 +2,13 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.2.0 (12 décembre 2026)** : classement fiable (tolérance 2 px, Sans DV d'abord, mesure des bandes, échecs nommés) et palier 2 (bouton « Corriger… », lien dur dans `#recycle` + `os.replace`, Plex). Au premier démarrage, environ 1 500 films repartent en file (règles changées) : la plupart en quelques secondes (ffprobe), environ 75 avec lecture complète et mesure. **Jamais essayé sur la vraie installation.**
+>
 > **0.1.1 (12 décembre 2026)** : bloc « Restaurer » masqué tant qu'il n'y a aucun réglage d'usage ; garde du socle 0.12.5, une adresse `/api`, `/ha`, `/externe` inconnue répond 404 (audit « 20 signes »). Jamais essayé sur la vraie installation.
+
+## État (12/12/2026) — 0.2.0 : palier 2
+
+`app/correction.py` (seul module qui écrit dans les films : dossier caché `.projectionniste`, lien dans `#recycle`, `os.replace`), `app/plex.py` (lecture en cours, actualisation). Classement et mesure dans `app/regles.py` (`decider`, `decider_avec_mesure`) et `app/outils.py` (`mesurer_bandes`). 227 tests verts en local.
 
 ## État (07/12/2026) — 0.1.0 : palier 1, lecture seule
 
@@ -15,9 +21,10 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 
 ## Prochaine étape
 
-1. Déployer l'image dans la stack (service `projectionniste`, port 8109, `FILMS_ROOT` en `:ro`, **après** publication de l'image), laisser tourner le parcours complet, noter la durée et la liste réelle des films touchés.
-2. Critère 10 du dossier : le film recadré témoin et le film à format variable témoin (originaux) doivent sortir « à corriger ».
-3. **Règle de sortie du palier 1** : si seule une poignée de films est touchée, les corriger avec la sonde et s'arrêter. Sinon, palier 2 (correction sur bouton, dossier § 7).
+1. Stack : retirer `:ro` du montage des films, ajouter `PROJECTIONNISTE_PLEX_URL` et `PROJECTIONNISTE_PLEX_JETON` (note `homelab yml` du coffre), vérifier que la corbeille du dossier partagé Films est activée et que `#recycle` existe.
+2. Laisser finir la nouvelle analyse, relire « à corriger » (attendu : une poignée de vrais cas) et « à vérifier ».
+3. Première correction sur un petit film « à corriger », contrôle sur le Valerion, « Vu au projecteur ». Dix films vus = condition du palier 3.
+4. Palier 3 (webhook Radarr, continu) : chantier suivant.
 
 ## Décisions prises en construisant (à valider)
 
@@ -33,6 +40,9 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 - Versions apt de ffmpeg et mkvtoolnix **non figées** (arguments `FFMPEG_APT_VERSION` et `MKVTOOLNIX_APT_VERSION` du Dockerfile, vides) : elles sont celles de l'image Debian à la construction, affichées dans les journaux et dans Réglages. dovi_tool 2.3.4 est figé avec sa somme SHA-256.
 
 ## Pièges
+
+- **Correction** : jamais `rename` puis `replace` (fenêtre sans fichier) : lien dur dans la corbeille, puis `os.replace`. `inject-rpu` ajoute des AUD par défaut : `--no-add-aud`, et framemd5 avec `filter_units=remove_types=35|62`. `mkvextract timestamps_v2` écrit une ligne de plus que d'images (fin de la dernière) : le nombre d'images se compte dans le framemd5. dts et durée de paquet changent au remultiplexage : on compare piste, pts, taille, empreinte.
+- **Mesure** : dans les tests (films de 24 images), `outils.IMAGES_MESURE` est mis à 1, sinon la fenêtre déborde sur la plage suivante.
 
 - **Un fichier ne se lit jamais en entier par le pré-filtre** : seul `dovi_tool extract-rpu` lit tout le fichier (environ 3 min pour 13 Go mesuré par la sonde, 25 min de travail complet avec la correction). Il tourne à priorité basse et un film à la fois.
 - **`dovi_tool` écrit dans le dossier de travail** `<données>/travail/film-…`, jamais à côté du film (`FILMS_ROOT` est en lecture seule). Effacé après chaque film, purgé au démarrage.

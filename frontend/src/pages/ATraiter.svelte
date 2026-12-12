@@ -6,8 +6,9 @@
   let { resume, erreur = '', ondeconnecte } = $props()
 
   const TUILES = [
-    { etat: 'a_corriger', nom: 'À corriger', texte: 'La zone utile fait griser une bande qui n\'existe pas, ou n\'est pas la même en haut et en bas.' },
-    { etat: 'a_verifier', nom: 'À vérifier', texte: 'Profil 8 autre que 8.1, ou plein cadre avec une zone utile symétrique : à regarder à l\'image.' },
+    { etat: 'a_corriger', nom: 'À corriger', texte: 'La zone utile assombrit une partie de l\'image : bouton « Corriger… » sur chaque film.' },
+    { etat: 'echec_correction', nom: 'Échecs de correction', texte: 'Rien n\'a été remplacé. Lire la raison, puis « Réarmer les corrections » (Réglages).' },
+    { etat: 'a_verifier', nom: 'À vérifier', texte: 'Profil 8 autre que 8.1, mesure des bandes impossible, ou avertissement au remultiplexage : à regarder à l\'image.' },
     { etat: 'echec', nom: "Échecs d'analyse", texte: 'Un outil n\'a pas pu lire le film. « Relancer le parcours » (Réglages) les remet en file.' },
   ]
   let ouvert = $state('a_corriger')
@@ -27,7 +28,7 @@
 {:else if !resume}
   <p class="text-sm text-muted-foreground" role="status">Lecture…</p>
 {:else}
-  <div class="grid grid-cols-1 gap-3 md:grid-cols-3 md:gap-4" role="group" aria-label="Ce qui attend une décision">
+  <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4 md:gap-4" role="group" aria-label="Ce qui attend une décision">
     {#each TUILES as t}
       {@const n = k[t.etat] ?? 0}
       <button

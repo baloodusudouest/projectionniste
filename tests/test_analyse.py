@@ -20,11 +20,17 @@ pytestmark = pytest.mark.skipif(not outils_presents(), reason="dovi_tool, ffmpeg
 CAS = {
     "Film recadré (2030)": (640, 268, {"l5": [(37, 37), (0, 0)]}, "a_corriger", "Recadré"),                 # critère 1
     "Film à format variable (2030)": (640, 360, {"l5": [(0, 46)]}, "a_corriger", "asymétrique"),            # critère 2
-    "Film plein cadre à bandes (2030)": (640, 360, {"l5": [(46, 46)]}, "a_verifier", "Plein cadre"),        # critère 3
+    # 0.2.0 : la mesure des bandes tranche « à vérifier » (avenant § B.7, critère de fin 2)
+    "Film plein cadre à bandes (2030)": (640, 360, {"l5": [(46, 46)], "bandes": (46, 46, 24)}, "correct", "conformes"),
+    "Film zone fixe et format variable (2030)": (640, 360, {"l5": [(46, 46)], "bandes": (46, 46, 12)}, "a_corriger",
+                                                 "Bandes mesurées"),
+    "Film plein cadre sans vraies bandes (2030)": (640, 360, {"l5": [(46, 46)]}, "a_corriger", "Bandes mesurées"),
+    "Film un pixel d'écart (2030)": (640, 360, {"l5": [(45, 46)], "bandes": (46, 46, 24)}, "correct", "conformes"),
+    "Film recadré un pixel (2030)": (640, 268, {"l5": [(0, 1)]}, "correct", "2 px au plus"),               # tolérance
     "Film propre (2030)": (640, 360, {"l5": [(0, 0)]}, "correct", "à zéro"),                               # critère 4
     "Film recadré propre (2030)": (640, 268, {"l5": [(0, 0)]}, "correct", "à zéro"),
     "Film sans DV (2030)": (640, 360, {"dv": False}, "sans_dv", "Pas de configuration"),                   # critère 4
-    "Film ancien codec (2030)": (640, 360, {"codec": "mpeg4"}, "non_pris_en_charge", "mpeg4"),              # critère 4
+    "Film ancien codec (2030)": (640, 360, {"codec": "mpeg4"}, "sans_dv", "Pas de configuration"),          # 0.2.0 : sans DV
     "Film profil 5 (2030)": (640, 360, {"l5": [(0, 0)], "profil": "5"}, "non_pris_en_charge", "profil 5"),
     "Film profil 8-4 (2030)": (640, 360, {"l5": [(0, 0)], "profil": "8.4"}, "a_verifier", "8.4"),
 }
@@ -43,6 +49,12 @@ def bibliotheque(tmp_path_factory):
 @pytest.fixture()
 def donnees(tmp_path):
     return tmp_path / "donnees"
+
+
+@pytest.fixture(autouse=True)
+def mesure_courte(monkeypatch):
+    """Films fabriqués de 24 images : une image par instant mesuré (sur un vrai film, 12 images ≈ une demi-seconde)."""
+    monkeypatch.setattr(outils, "IMAGES_MESURE", 1)
 
 
 @pytest.mark.parametrize("nom", CAS)

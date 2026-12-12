@@ -6,6 +6,8 @@
     a_verifier: 'border-attention/50 text-attention',
     correct: 'border-valide/50 text-valide',
     echec: 'border-destructive/60 text-destructive',
+    echec_correction: 'border-destructive/60 text-destructive',
+    corrige: 'border-valide/50 text-valide',
     en_cours: 'border-foreground/40 text-foreground',
   }
 </script>

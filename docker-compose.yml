@@ -14,7 +14,10 @@ services:
       - MAISON_PASSWORD=${MAISON_PASSWORD}                 # mot de passe commun à toutes les applis (12 caractères au moins)
       - MAISON_JETON=${MAISON_JETON:-}                     # jeton commun : l'Anneau lit /externe/sauvegarde ; vide = porte fermée
       - ANNEAU_CLE=${ANNEAU_CLE:-}                         # l'Anneau lit la fiche « Connexion » ; vide = porte fermée
-      - FILMS_ROOT=${FILMS_ROOT}                           # racine du parcours : le même chemin que dans Plex
+      - FILMS_ROOT=${FILMS_ROOT}                           # racine du parcours : le même chemin que dans Plex, racine du dossier partagé (#recycle)
+      - PROJECTIONNISTE_PLEX_URL=${PROJECTIONNISTE_PLEX_URL:-}       # adresse de Plex (ex. http://<NAS>:32400) ; vide : corrections refusées
+      - PROJECTIONNISTE_PLEX_JETON=${PROJECTIONNISTE_PLEX_JETON:-}   # X-Plex-Token : lectures en cours, actualisation d'un dossier
+      - PROJECTIONNISTE_LECTURE_SEULE=${PROJECTIONNISTE_LECTURE_SEULE:-}   # « oui » : aucune correction
     volumes:
-      - ${FILMS_ROOT}:${FILMS_ROOT}:ro                     # les films : lecture seule
+      - ${FILMS_ROOT}:${FILMS_ROOT}                        # les films : écriture sur le bouton « Corriger » seulement (0.2.0)
       - ${DOCKER_ROOT}/projectionniste:/data               # base SQLite, fichiers de travail, copies de la base

@@ -1,7 +1,8 @@
 <script>
   // « Réglages » : ce qui n'est pas un service. Version, versions des outils, mode lecture seule, « Relancer le parcours »,
   // « Restaurer les réglages » (motif commun, docs/format.md § 8 : l'Anneau garde une copie de nuit), déconnexion.
-  // Palier 1 : aucun réglage d'usage (le parcours et les règles sont fixes). 0.1.1 (audit du 12/12/2026) : le bloc
+  // 0.2.0 : écriture (lecture seule, réarmement après un échec) et journal des corrections du palier 2.
+  // Aucun réglage d'usage (le parcours et les règles sont fixes). 0.1.1 (audit du 12/12/2026) : le bloc
   // « Restaurer les réglages » ne s'affiche qu'à partir du premier réglage d'usage (format.md : pas de tuile « à venir ») ;
   // le code et l'API restent prêts.
   import { onMount } from 'svelte'
@@ -11,7 +12,7 @@
 
   let { session, deconnecter } = $props()
 
-  // Nom affiché de chaque réglage d'usage (aucun au palier 1)
+  // Nom affiché de chaque réglage d'usage (aucun pour l'instant)
   const NOMS = {}
   const nom = (cle) => NOMS[cle] ?? cle
   const AVEC_REGLAGES = Object.keys(NOMS).length > 0
@@ -24,7 +25,25 @@
 
   async function lireResume() {
     try { resume = await api.get('/api/resume'); erreurResume = '' } catch (err) { erreurResume = err.message }
+    lireJournal()
   }
+
+  // ------------------------------------------------------------ corrections (palier 2)
+  let journal = $state(null)          // { corrections: [...], bloquees }
+  let messageRearmer = $state('')
+  async function lireJournal() {
+    try { journal = await api.get('/api/corrections') } catch { journal = null }
+  }
+  async function rearmer() {
+    try {
+      await api.post('/api/corrections/rearmer')
+      messageRearmer = 'Corrections réarmées.'
+    } catch (err) {
+      messageRearmer = err.message
+    }
+    lireResume()
+  }
+  const ISSUES = { fait: 'faite', echec: 'échec', a_verifier: 'à vérifier', en_cours: 'en cours', remplacement: 'remplacement' }
 
   async function relancer() {
     enParcours = true
@@ -135,15 +154,40 @@
     <h2 class="text-lg font-semibold">Écriture</h2>
     <p class="text-sm">
       {#if session.lecture_seule}
-        <span class="font-medium">Lecture seule</span> ({session.origine_lecture_seule}).
+        <span class="font-medium">Lecture seule</span> ({session.origine_lecture_seule}) : aucune correction.
       {:else}
-        L'appli écrit normalement.
+        Corrections permises, sur ton bouton seulement.
       {/if}
     </p>
     <p class="text-sm text-muted-foreground">
-      Cette version ne fait que lire : elle ne modifie, ne déplace et n'efface aucun film, et le dossier des films est monté en lecture seule
-      dans le conteneur. Ses fichiers de travail restent dans son dossier de données.
+      Une correction remplace le film par sa copie corrigée (sans réencodage) et met l'original dans la corbeille #recycle du dossier des films.
+      Rien n'est jamais effacé : la corbeille se vide selon ses réglages. L'analyse, elle, ne touche jamais aux films.
     </p>
+    {#if journal?.bloquees}
+      <p class="text-sm text-destructive">Une correction a échoué : les corrections sont bloquées.</p>
+      <div><Button size="lg" class="h-11 px-4" onclick={rearmer}>Réarmer les corrections</Button></div>
+    {/if}
+    {#if messageRearmer}<p class="text-sm" role="status">{messageRearmer}</p>{/if}
+  </section>
+
+  <section class="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Journal des corrections">
+    <h2 class="text-lg font-semibold">Journal des corrections</h2>
+    {#if !journal || journal.corrections.length === 0}
+      <p class="text-sm text-muted-foreground">Aucune correction pour l'instant.</p>
+    {:else}
+      <ul class="flex flex-col divide-y rounded-xl border" aria-label="Corrections">
+        {#each journal.corrections as c (c.id)}
+          <li class="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-sm">
+            <span class="break-words font-medium">{c.titre}</span>
+            <span class="text-muted-foreground">
+              {dateCourte(c.debut)} · {ISSUES[c.etat] ?? c.etat}{c.duree_s ? ` · ${Math.round(c.duree_s / 60)} min` : ''}
+            </span>
+            {#if c.message}<span class="min-w-0 break-words text-muted-foreground">{c.message}</span>{/if}
+            {#if c.plex}<span class="min-w-0 break-words text-muted-foreground">{c.plex}</span>{/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
   </section>
 
   <section class="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Outils">

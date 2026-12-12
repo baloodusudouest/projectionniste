@@ -29,7 +29,7 @@
   let erreurResume = $state('')
 
   // Ce qui attend une décision : à corriger, à vérifier, échecs d'analyse
-  const aTraiter = $derived(resume ? (resume.compteurs.a_corriger ?? 0) + (resume.compteurs.a_verifier ?? 0) + (resume.compteurs.echec ?? 0) : 0)
+  const aTraiter = $derived(resume ? (resume.compteurs.a_corriger ?? 0) + (resume.compteurs.echec_correction ?? 0) + (resume.compteurs.a_verifier ?? 0) + (resume.compteurs.echec ?? 0) : 0)
 
   function lirePage() {
     const p = location.hash.replace('#/', '')
@@ -111,7 +111,7 @@
     >
       {#if session.lecture_seule}
         <p class="mb-4 rounded-xl border border-primary/50 px-4 py-2 text-sm" role="status">
-          Lecture seule ({session.origine_lecture_seule}) : l'appli lit les films et n'y écrit jamais.
+          Lecture seule ({session.origine_lecture_seule === 'appli' ? 'PROJECTIONNISTE_LECTURE_SEULE' : session.origine_lecture_seule === 'maison' ? 'MAISON_LECTURE_SEULE' : session.origine_lecture_seule}) : aucune correction, l'appli lit les films sans jamais y écrire.
         </p>
       {/if}
       {#key page}

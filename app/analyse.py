@@ -1,4 +1,4 @@
-"""Analyse d'un film (pré-filtre ffprobe, puis zones utiles L5 par dovi_tool) et moteur de fond.
+"""Analyse d'un film (pré-filtre ffprobe, zones utiles L5 par dovi_tool, bandes mesurées par ffmpeg) et moteur de fond.
 
 Le film n'est jamais ouvert en écriture : ffprobe et dovi_tool le lisent, et leurs fichiers temporaires vont dans
 <données>/travail/<film>, effacé après chaque film (et purgé au démarrage). Un film à la fois, priorité basse.
@@ -16,9 +16,9 @@ from pathlib import Path
 from . import maison
 from .base import Base, maintenant
 from .config import Config
-from .outils import ErreurOutil, extraire_l5, sonder_video
+from .outils import ErreurOutil, FichierIllisible, PasDeRpu, extraire_l5, mesurer_bandes, sonder_video
 from .parcours import ErreurParcours, parcourir
-from .regles import decider, lire_presets
+from .regles import decider, decider_avec_mesure, lire_presets
 
 journal = logging.getLogger("projectionniste")
 
@@ -44,14 +44,29 @@ def analyser(film: Path, data: Path) -> dict:
                  "compat": None, "images": None, "plages_l5": None}
     travail = None
     try:
-        # 1. Pré-filtre sans lecture complète
+        # 1. Pré-filtre sans lecture complète. Avenant § B.2 : la présence de DV est lue AVANT le codec.
         sonde = sonder_video(film)
         res.update(codec=sonde["codec"], largeur=sonde["largeur"], hauteur=sonde["hauteur"])
         dv = sonde["dv"]
-        if sonde["codec"] != "hevc":
-            res.update(etat="non_pris_en_charge", raisons=[f"Codec {sonde['codec'] or 'inconnu'} : seul HEVC est pris en charge."])
+        if dv == "inconnu":
+            # ffprobe n'a pas pu lire le fichier, mkvmerge si : seul un HEVC peut porter une RPU qu'on sait lire
+            if sonde["codec"] != "hevc":
+                res.update(etat="sans_dv", raisons=[f"Codec {sonde['codec'] or 'inconnu'}, lu par mkvmerge (ffprobe a échoué) : "
+                                                    "pas de Dolby Vision lisible."])
+            else:
+                travail = _dossier_travail(data)
+                try:
+                    extraire_l5(film, travail)
+                except PasDeRpu:
+                    res.update(etat="sans_dv", raisons=["HEVC lu par mkvmerge (ffprobe a échoué) : aucune RPU Dolby Vision."])
+                else:
+                    res.update(etat="a_verifier", raisons=["ffprobe n'a pas pu lire le fichier (mkvmerge si) : le profil Dolby Vision "
+                                                           "est inconnu, à vérifier à la main."])
         elif dv is None:
             res.update(etat="sans_dv", raisons=["Pas de configuration Dolby Vision dans le fichier."])
+        elif sonde["codec"] != "hevc":
+            res.update(profil=dv["profil"], compat=dv["compat"], etat="non_pris_en_charge",
+                       raisons=[f"Dolby Vision dans le codec {sonde['codec'] or 'inconnu'} : seul HEVC est pris en charge."])
         else:
             res.update(profil=dv["profil"], compat=dv["compat"])
             if dv["el"] or dv["profil"] != 8:
@@ -64,13 +79,23 @@ def analyser(film: Path, data: Path) -> dict:
                 res.update(etat="a_verifier", raisons=[f"Dolby Vision profil {libelle} : seul le 8.1 est analysé, à vérifier à la main."])
             else:
                 # 3. profil 8.1 : lecture complète de la RPU, dans le dossier de travail
-                (data / DOSSIER_TRAVAIL).mkdir(parents=True, exist_ok=True)
-                travail = Path(tempfile.mkdtemp(prefix="film-", dir=data / DOSSIER_TRAVAIL))
-                export, images = extraire_l5(film, travail)
-                res.update(images=images, plages_l5=export)
-                # 4. décision, avec ses raisons
-                etat, raisons = decider(sonde["largeur"], sonde["hauteur"], lire_presets(export))
-                res.update(etat=etat, raisons=raisons)
+                travail = _dossier_travail(data)
+                try:
+                    export, images = extraire_l5(film, travail)
+                except PasDeRpu:
+                    res.update(etat="sans_dv", raisons=["Le fichier annonce du Dolby Vision mais ne contient aucune métadonnée "
+                                                        "Dolby Vision (RPU) : traité comme sans DV."])
+                else:
+                    res.update(images=images, plages_l5=export)
+                    # 4. décision des règles, puis mesure des bandes si elle peut la changer (avenant § B.7)
+                    etat, raisons = decider(sonde["largeur"], sonde["hauteur"], lire_presets(export))
+                    if etat in ("a_corriger", "a_verifier"):
+                        mesures = mesurer_bandes(film, sonde["largeur"], sonde["hauteur"], sonde.get("duree_s"), sonde.get("ips"),
+                                                 export)
+                        etat, raisons = decider_avec_mesure(etat, raisons, sonde["largeur"], sonde["hauteur"], export, mesures)
+                    res.update(etat=etat, raisons=raisons)
+    except FichierIllisible as exc:
+        res.update(etat="echec", raisons=[maison.masquer_secrets(str(exc).strip().splitlines()[0])[:maison.LONGUEUR_MESSAGE]])
     except ErreurOutil as exc:
         res.update(etat="echec", raisons=[maison.message_erreur(exc)])
     except Exception as exc:                        # noqa: BLE001 — un film en échec ne doit jamais arrêter la file
@@ -81,6 +106,11 @@ def analyser(film: Path, data: Path) -> dict:
             shutil.rmtree(travail, ignore_errors=True)
     res["duree_s"] = round(time.monotonic() - debut, 2)
     return res
+
+
+def _dossier_travail(data: Path) -> Path:
+    (data / DOSSIER_TRAVAIL).mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="film-", dir=data / DOSSIER_TRAVAIL))
 
 
 class ParcoursEnCours(Exception):
@@ -98,6 +128,8 @@ class Moteur:
         self._verrou_parcours = threading.Lock()
         self.dernier_parcours: dict | None = None
         self.en_cours_depuis: str | None = None
+        self.verrou_lourd = threading.Lock()      # partagé avec l'atelier de correction : un seul travail lourd à la fois
+        self.en_pause = lambda: False             # vrai pendant une correction : l'analyse attend (réveillée après)
 
     def reveiller(self) -> None:
         self._reveil.set()
@@ -136,17 +168,21 @@ class Moteur:
     # ---------------------------------------------------------------- analyse
 
     def _analyser_suivant(self) -> bool:
-        """Prend le prochain film en attente, l'analyse, enregistre. Faux s'il n'y en avait pas."""
-        ligne = self.base.prendre_suivant()
-        if ligne is None:
-            self.en_cours_depuis = None
+        """Prend le prochain film en attente, l'analyse, enregistre. Faux s'il n'y en avait pas, ou pendant une
+        correction (l'atelier réveille l'analyse quand il a fini)."""
+        if self.en_pause():
             return False
-        self.en_cours_depuis = maintenant()
-        try:
-            resultat = analyser(Path(ligne["chemin"]), self.cfg.data)
-            self.base.enregistrer_resultat(ligne["id"], ligne["taille"], ligne["mtime_ns"], resultat)
-        finally:
-            self.en_cours_depuis = None
+        with self.verrou_lourd:
+            ligne = self.base.prendre_suivant()
+            if ligne is None:
+                self.en_cours_depuis = None
+                return False
+            self.en_cours_depuis = maintenant()
+            try:
+                resultat = analyser(Path(ligne["chemin"]), self.cfg.data)
+                self.base.enregistrer_resultat(ligne["id"], ligne["taille"], ligne["mtime_ns"], resultat)
+            finally:
+                self.en_cours_depuis = None
         return True
 
     async def boucle_analyse(self) -> None:

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from .regles import ETATS, ETATS_FINIS
+from .regles import ETATS, ETATS_FINIS, ORDRE_A_TRAITER
 
 NOM_BASE = "projectionniste.db"
 
@@ -39,7 +39,35 @@ CREATE TABLE IF NOT EXISTS films (
     vu_le     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS films_etat ON films (etat);
+-- Journal des écritures du palier 2 : une ligne par correction (une intention d'abord, puis son issue).
+-- etat : en_cours -> remplacement (l'original est lié dans #recycle, le .part prêt) -> fait | echec | a_verifier
+CREATE TABLE IF NOT EXISTS corrections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    film_id     INTEGER NOT NULL,
+    titre       TEXT NOT NULL,
+    chemin      TEXT NOT NULL,
+    debut       TEXT NOT NULL,
+    fin         TEXT,
+    etat        TEXT NOT NULL,
+    etape       TEXT,
+    message     TEXT,
+    ino_origine INTEGER,
+    ino_sortie  INTEGER,
+    part        TEXT,             -- fichier corrigé prêt (dossier de travail caché sous FILMS_ROOT)
+    corbeille   TEXT,             -- lien de l'original dans #recycle
+    duree_s     REAL,
+    plex        TEXT
+);
+CREATE TABLE IF NOT EXISTS meta (
+    cle    TEXT PRIMARY KEY,
+    valeur TEXT NOT NULL
+);
 """
+
+# Au changement de version des règles (avenant § B.8) : les états qui peuvent changer repartent en file.
+# « non pris en charge » d'un codec autre que HEVC : ce sont les films sans DV mal classés par la 0.1.x.
+REQUETE_REMISE_REGLES = ("UPDATE films SET etat = 'en_attente', raisons = '[]' WHERE etat IN ('a_corriger', 'a_verifier', 'echec') "
+                         "OR (etat = 'non_pris_en_charge' AND COALESCE(codec, '') <> 'hevc')")
 
 CHAMPS_RESULTAT = ("largeur", "hauteur", "codec", "profil", "compat", "images", "plages_l5", "etat", "raisons", "duree_s")
 
@@ -57,6 +85,9 @@ class Base:
         self._c.row_factory = sqlite3.Row
         self._c.execute("PRAGMA journal_mode=WAL")
         self._c.executescript(SCHEMA)
+        colonnes = {r["name"] for r in self._c.execute("PRAGMA table_info(films)")}
+        if "vu_projecteur" not in colonnes:            # 0.2.0 : « Vu au projecteur » après une correction
+            self._c.execute("ALTER TABLE films ADD COLUMN vu_projecteur TEXT")
 
     def fermer(self) -> None:
         with self._verrou:
@@ -84,6 +115,30 @@ class Base:
         """Au démarrage : une analyse « en cours » (appli arrêtée en pleine lecture) retourne en file."""
         with self.transaction() as c:
             return c.execute("UPDATE films SET etat = 'en_attente' WHERE etat = 'en_cours'").rowcount
+
+    def meta(self, cle: str) -> str | None:
+        lignes = self._lire("SELECT valeur FROM meta WHERE cle = ?", (cle,))
+        return lignes[0]["valeur"] if lignes else None
+
+    def ecrire_meta(self, cle: str, valeur: str) -> None:
+        with self.transaction() as c:
+            c.execute("INSERT INTO meta (cle, valeur) VALUES (?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+                      (cle, valeur))
+
+    def appliquer_version_regles(self, version: int) -> int:
+        """Au démarrage : si les règles ont changé depuis la dernière analyse, remet en file les films dont l'état peut
+        changer et retient la nouvelle version. Rend le nombre de films remis en file (0 si rien n'a changé).
+        Une base neuve (aucun film) prend la version sans rien remettre."""
+        with self.transaction() as c:
+            ligne = c.execute("SELECT valeur FROM meta WHERE cle = 'version_regles'").fetchone()
+            ancienne = int(ligne["valeur"]) if ligne and str(ligne["valeur"]).isdigit() else 1
+            n = 0
+            if ancienne < version:
+                n = c.execute(REQUETE_REMISE_REGLES).rowcount
+            if ancienne != version or ligne is None:
+                c.execute("INSERT INTO meta (cle, valeur) VALUES ('version_regles', ?) "
+                          "ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur", (str(version),))
+        return n
 
     # ---------------------------------------------------------------- parcours
 
@@ -143,6 +198,55 @@ class Base:
                 {**valeurs, "le": maintenant(), "id": film_id, "taille": taille, "mtime_ns": mtime_ns}).rowcount
         return n == 1
 
+    # ---------------------------------------------------------------- corrections (palier 2)
+
+    def film(self, film_id: int) -> sqlite3.Row | None:
+        lignes = self._lire("SELECT * FROM films WHERE id = ?", (int(film_id),))
+        return lignes[0] if lignes else None
+
+    def ouvrir_correction(self, film: sqlite3.Row) -> int:
+        with self.transaction() as c:
+            return int(c.execute("INSERT INTO corrections (film_id, titre, chemin, debut, etat, etape) VALUES (?, ?, ?, ?, 'en_cours', ?)",
+                                 (film["id"], film["titre"], film["chemin"], maintenant(), "départ")).lastrowid)
+
+    def noter_correction(self, cid: int, **champs) -> None:
+        autorises = {"etat", "etape", "message", "ino_origine", "ino_sortie", "part", "corbeille", "duree_s", "plex", "fin"}
+        champs = {k: v for k, v in champs.items() if k in autorises}
+        if not champs:
+            return
+        if champs.get("etat") in ("fait", "echec", "a_verifier") and "fin" not in champs:
+            champs["fin"] = maintenant()
+        with self.transaction() as c:
+            c.execute(f"UPDATE corrections SET {', '.join(f'{k} = ?' for k in champs)} WHERE id = ?", [*champs.values(), cid])
+
+    def corrections(self, limite: int = 50) -> list[sqlite3.Row]:
+        return self._lire("SELECT * FROM corrections ORDER BY id DESC LIMIT ?", (int(limite),))
+
+    def corrections_pendantes(self) -> list[sqlite3.Row]:
+        """Corrections non terminées (appli arrêtée en plein travail) : à reprendre au démarrage."""
+        return self._lire("SELECT * FROM corrections WHERE etat IN ('en_cours', 'remplacement') ORDER BY id")
+
+    def marquer_film(self, film_id: int, etat: str, raisons: list[str], taille: int | None = None,
+                     mtime_ns: int | None = None) -> None:
+        """État d'un film après une correction ; nouvelle signature si le fichier a été remplacé (le parcours ne le
+        reprend pas)."""
+        with self.transaction() as c:
+            if taille is not None and mtime_ns is not None:
+                c.execute("UPDATE films SET etat = ?, raisons = ?, taille = ?, mtime_ns = ?, analyse_le = ? WHERE id = ?",
+                          (etat, json.dumps(raisons, ensure_ascii=False), taille, mtime_ns, maintenant(), film_id))
+            else:
+                c.execute("UPDATE films SET etat = ?, raisons = ? WHERE id = ?",
+                          (etat, json.dumps(raisons, ensure_ascii=False), film_id))
+
+    def marquer_vu(self, film_id: int) -> bool:
+        """« Vu au projecteur » sur un film corrigé (condition du palier 3 : 10 films vus)."""
+        with self.transaction() as c:
+            return c.execute("UPDATE films SET vu_projecteur = ? WHERE id = ? AND etat = 'corrige'",
+                             (maintenant(), film_id)).rowcount == 1
+
+    def nombre_vus_projecteur(self) -> int:
+        return int(self._lire("SELECT COUNT(*) AS n FROM films WHERE etat = 'corrige' AND vu_projecteur IS NOT NULL")[0]["n"])
+
     # ---------------------------------------------------------------- lecture (API)
 
     def compteurs(self) -> dict[str, int]:
@@ -175,8 +279,11 @@ class Base:
             params += [motif, motif]
         clause = (" WHERE " + " AND ".join(ou)) if ou else ""
         total = self._lire(f"SELECT COUNT(*) AS n FROM films{clause}", params)[0]["n"]
+        # Ce qui demande une action d'abord (à corriger, échec de correction, à vérifier, échec), puis par titre
+        rangs = " ".join(f"WHEN '{e}' THEN {i}" for i, e in enumerate(ORDRE_A_TRAITER))
         lignes = self._lire(
-            f"SELECT * FROM films{clause} ORDER BY titre COLLATE NOCASE, chemin LIMIT ? OFFSET ?",
+            f"SELECT * FROM films{clause} ORDER BY CASE etat {rangs} ELSE {len(ORDRE_A_TRAITER)} END, "
+            "titre COLLATE NOCASE, chemin LIMIT ? OFFSET ?",
             [*params, max(1, min(int(limite), 2000)), max(0, int(decalage))])
         return lignes, total
 

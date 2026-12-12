@@ -1,12 +1,13 @@
 """Réglages lus dans l'environnement du conteneur. Aucune valeur personnelle dans le code.
 
-Variables de la stack : MAISON_PASSWORD (commun), FILMS_ROOT (racine du parcours, montée en lecture seule),
-PROJECTIONNISTE_DATA (dossier de données), PROJECTIONNISTE_PORT (port d'écoute du conteneur).
-Les variables communes (MAISON_JETON, ANNEAU_CLE…) sont lues par maison.py.
+Variables de la stack : MAISON_PASSWORD (commun), FILMS_ROOT (racine du parcours), PROJECTIONNISTE_DATA (dossier de
+données), PROJECTIONNISTE_PORT (port d'écoute du conteneur), PROJECTIONNISTE_PLEX_URL et PROJECTIONNISTE_PLEX_JETON
+(Plex : lecture en cours et actualisation après une correction). Les variables communes (MAISON_JETON, ANNEAU_CLE,
+MAISON_LECTURE_SEULE…) sont lues par maison.py.
 
-Palier 1 (0.1.0) : l'appli est TOUJOURS en lecture seule. Aucun code de ce palier n'écrit dans FILMS_ROOT ; le montage
-`:ro` du conteneur le garantit en plus. PROJECTIONNISTE_LECTURE_SEULE n'a donc pas d'effet avant le palier 2
-(où `maison.lecture_seule("PROJECTIONNISTE_LECTURE_SEULE")` prendra le relais pour les écritures dans les films).
+Palier 2 (0.2.0) : les corrections écrivent dans FILMS_ROOT. Elles sont coupées par la lecture seule
+(`PROJECTIONNISTE_LECTURE_SEULE=oui`, ou `MAISON_LECTURE_SEULE=oui` sans forçage propre) ou par un montage `:ro`.
+L'analyse, elle, n'écrit jamais dans les films.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from pathlib import Path
 from . import maison
 
 APPLI = "projectionniste"
-ORIGINE_PALIER_1 = "palier 1"
+VARIABLE_LECTURE_SEULE = "PROJECTIONNISTE_LECTURE_SEULE"
 
 
 @dataclass(frozen=True)
@@ -26,10 +27,12 @@ class Config:
     data: Path
     static: Path
     attente_connexion: bool = True       # délai anti-essais ; coupé dans les tests
-    lecture_seule: bool = True           # palier 1 : toujours vrai
-    origine_lecture_seule: str = ORIGINE_PALIER_1
-    films_root: Path | None = None       # FILMS_ROOT : racine du parcours (montée en lecture seule)
+    lecture_seule: bool = True           # vrai : aucune correction (les films ne sont jamais écrits)
+    origine_lecture_seule: str = "réglage par défaut"
+    films_root: Path | None = None       # FILMS_ROOT : racine du parcours et du dossier partagé (corbeille #recycle)
     taches_de_fond: bool = True          # parcours quotidien et analyse ; coupées dans les tests qui n'en veulent pas
+    plex_url: str = ""                   # PROJECTIONNISTE_PLEX_URL, ex. http://<NAS>:32400
+    plex_jeton: str = ""                 # PROJECTIONNISTE_PLEX_JETON (X-Plex-Token) ; vide : corrections refusées
 
 
 def charger() -> Config:
@@ -42,7 +45,9 @@ def charger() -> Config:
         password=mot_de_passe,
         data=Path(os.environ.get("PROJECTIONNISTE_DATA", "/data")),
         static=Path(__file__).parent / "static",
-        lecture_seule=True,
-        origine_lecture_seule=ORIGINE_PALIER_1,
+        lecture_seule=maison.lecture_seule(VARIABLE_LECTURE_SEULE),
+        origine_lecture_seule=maison.origine_lecture_seule(VARIABLE_LECTURE_SEULE),
         films_root=Path(racine) if racine else None,
+        plex_url=os.environ.get("PROJECTIONNISTE_PLEX_URL", "").strip().rstrip("/"),
+        plex_jeton=os.environ.get("PROJECTIONNISTE_PLEX_JETON", "").strip(),
     )

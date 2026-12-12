@@ -1,9 +1,10 @@
 <script>
-  // Liste de films (GET /api/films) : titre, dimensions, profil, plages L5 « haut/bas », raison.
+  // Liste de films (GET /api/films) : titre, dimensions, profil, plages L5 « haut/bas », raisons, geste de correction.
   // `etat` : code d'état (ou liste séparée par des virgules) ; `q` : texte cherché ; relue toutes les 20 s.
   import { onMount } from 'svelte'
   import { api } from '$lib/api.js'
   import EtatBadge from '$lib/EtatBadge.svelte'
+  import CorrectionFilm from '$lib/CorrectionFilm.svelte'
   import { Button } from '$lib/components/ui/button/index.js'
   import { go, nombre } from '$lib/format.js'
 
@@ -81,9 +82,10 @@
             <span class="tabular-nums">{plages(f).map((p) => p.libelle).join(' · ')}{reste(f) ? ` · +${reste(f)}` : ''}</span>
           </p>
         {/if}
-        {#if f.raisons.length}
-          <p class="text-sm text-muted-foreground">{f.raisons[0]}</p>
-        {/if}
+        {#each f.raisons as r}
+          <p class="min-w-0 break-words text-sm text-muted-foreground">{r}</p>
+        {/each}
+        <CorrectionFilm film={f} onchange={lire} {ondeconnecte} />
       </li>
     {/each}
   </ul>

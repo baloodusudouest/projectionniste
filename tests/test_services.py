@@ -21,7 +21,8 @@ def test_liste_de_projectionniste(client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     corps = r.json()
     assert corps["contrat"] == 3 and corps["appli"] == "projectionniste" and corps["simule"] is False
-    (s,) = corps["services"]
+    s, plex = corps["services"]
+    assert plex["id"] == "plex" and plex["etat"] != "relie"          # Plex non réglé dans la démonstration
     assert set(s) == {"id", "nom", "genre", "cible", "etat", "lit", "ecrit", "reglage", "detail", "verifie_le",
                       "derniere_ecriture", "gestes", "guide"}
     assert s["id"] == "dossier-films" and s["gestes"] == [] and s["guide"] is None and s["derniere_ecriture"] is None
