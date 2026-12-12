@@ -6,11 +6,15 @@ Aucune route n'écrit dans les films ; le conteneur les monte en lecture seule.
 Routes : /health (publique), /api/session, /api/connexion, /api/deconnexion,
 /api/resume (compteurs, film en cours, estimation du palier 2, versions des outils), /api/films (filtre état, recherche),
 POST /api/parcours, /api/reglages et /api/restaurer, /externe/sauvegarde (jeton commun, pour l'Anneau),
+0.3.0 : POST /externe/radarr (webhook « Connect » de Radarr, mot de passe propre), /api/langue, /api/langue/stock,
+/api/langue/controles, POST /api/langue/equipes/exclure,
 /api/maison/services et /api/maison/services/{id}/verifier (contrat 3), puis l'interface.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import os
@@ -23,14 +27,16 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, correction, maison, outils, regles
+from . import __version__, correction, maison, outils, regles, vfq
 from .analyse import (TACHE_ANALYSE, TACHE_PARCOURS, PERIODE_PARCOURS_S, Moteur, ParcoursEnCours,
                       purger_travail)
 from .auth import COMMUN, DUREE, Sessions, en_https
 from .base import NOM_BASE, Base
+from .bazarr import Bazarr
 from .config import APPLI, Config, charger
 from .parcours import ErreurParcours
 from .plex import Plex
+from .radarr import Radarr
 
 ETAT: dict = {}
 PUBLIQUES = ("/api/connexion", "/api/session")
@@ -88,7 +94,10 @@ async def cycle(app: FastAPI):
     plex = ETAT.get("plex") or Plex(cfg.plex_url, cfg.plex_jeton)       # les tests y mettent un faux Plex
     atelier = correction.Atelier(base, cfg, plex, moteur.verrou_lourd)
     moteur.en_pause = lambda: atelier.en_cours is not None
-    ETAT.update(plex=plex, atelier=atelier)
+    radarr = ETAT.get("radarr") or Radarr(cfg.radarr_url, cfg.radarr_jeton)            # les tests y mettent un faux
+    bazarr = ETAT.get("bazarr") or Bazarr(cfg.bazarr_url, cfg.bazarr_jeton)
+    controleur = vfq.Controleur(base, cfg, radarr, bazarr, dormir=ETAT.get("dormir") or time.sleep)
+    ETAT.update(plex=plex, atelier=atelier, radarr=radarr, bazarr=bazarr, controleur=controleur)
     ETAT.update(cfg=cfg, sessions=Sessions(APPLI, cfg.password, _lire_generation(cfg)),
                 demarrage=datetime.now().astimezone(), debut=time.monotonic(), base=base, moteur=moteur,
                 versions=await asyncio.to_thread(outils.versions))
@@ -98,10 +107,16 @@ async def cycle(app: FastAPI):
     maison.TACHES.declarer(TACHE_PARCOURS, PERIODE_PARCOURS_S)
     maison.TACHES.declarer(TACHE_ANALYSE, type="demande")
     maison.TACHES.declarer(TACHE_CORRECTION, type="demande")
+    maison.TACHES.declarer(vfq.TACHE_CONTROLE, type="demande")
+    maison.TACHES.declarer(vfq.TACHE_STOCK, vfq.PERIODE_STOCK_S)
+    repris = controleur.reprendre()                # contrôles d'import restés en attente : de nouveau en file
+    if repris:
+        journal.warning("%d contrôle(s) de langue repris", repris)
     taches: list[asyncio.Task] = []
     if cfg.taches_de_fond:
         taches = [asyncio.create_task(moteur.boucle_parcours()), asyncio.create_task(moteur.boucle_analyse()),
-                  asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, HEURE_COPIE))]
+                  asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, HEURE_COPIE)),
+                  asyncio.create_task(controleur.boucle()), asyncio.create_task(controleur.boucle_stock())]
     ETAT["taches"] = taches
     try:
         yield
@@ -165,6 +180,47 @@ SERVICES.ajouter(
     regle=lambda: bool("plex" in ETAT and ETAT["plex"].regle), reglage="PROJECTIONNISTE_PLEX_URL, PROJECTIONNISTE_PLEX_JETON",
     essai=_essai_plex,
 )
+
+
+def _essai_radarr() -> tuple[bool, str]:
+    radarr: Radarr = ETAT["radarr"]
+    ok, texte = radarr.essai()
+    r = radarr.reglages()
+    ETAT["controleur"].reglages_radarr = r
+    alertes = []
+    if not r["corbeille"]:
+        alertes.append("corbeille de Radarr désactivée : aucune sortie ne sera écartée")
+    if r["ne_plus_suivre"]:
+        alertes.append("« ne plus suivre les films supprimés » actif : pas de nouvelle recherche après un écart")
+    return ok, texte + (" Attention : " + " ; ".join(alertes) + "." if alertes else " Corbeille réglée.")
+
+
+SERVICES.ajouter(
+    "radarr", "Radarr", genre="exterieur",
+    lit="Le film importé (langue originale), son historique (sortie téléchargée, équipe), deux réglages (corbeille, "
+        "suivi des films supprimés) et le format « MULTi présumé VFF ».",
+    ecrit="Pour une sortie qui n'a que du québécois : liste noire, suppression du fichier (corbeille de Radarr), "
+          "nouvelle recherche. Sur ton bouton : une équipe ajoutée aux exclusions du format MULTi.",
+    regle=lambda: bool("radarr" in ETAT and ETAT["radarr"].regle),
+    reglage="PROJECTIONNISTE_RADARR_URL, PROJECTIONNISTE_RADARR_JETON, PROJECTIONNISTE_RADARR_RACINE, "
+            "PROJECTIONNISTE_RADARR_WEBHOOK_JETON",
+    essai=_essai_radarr,
+)
+
+
+def _essai_bazarr() -> tuple[bool, str]:
+    return ETAT["bazarr"].essai()
+
+
+SERVICES.ajouter(
+    "bazarr", "Bazarr", genre="exterieur",
+    lit="Rien.",
+    ecrit="Pour un film de VO française qui n'a que du québécois et pas de sous-titres français : une demande de "
+          "sous-titres français complets.",
+    regle=lambda: bool("bazarr" in ETAT and ETAT["bazarr"].regle),
+    reglage="PROJECTIONNISTE_BAZARR_URL, PROJECTIONNISTE_BAZARR_JETON",
+    essai=_essai_bazarr,
+)
 # Monté APRÈS la garde : le dernier middleware ajouté passe en premier (la garde ne voit pas ces deux routes).
 maison.monter_services(app, SERVICES, lambda r: "sessions" in ETAT and ETAT["sessions"].connecte(r.cookies))
 
@@ -180,7 +236,9 @@ def sante(request: Request):
     c = base.compteurs() if base else {}
     return {"ok": True, "version": __version__, **maison.sante(request, session_ok=session_ok),
             "analyses": base.nombre_analyses() if base else 0,
-            "a_corriger": c.get("a_corriger", 0), "a_verifier": c.get("a_verifier", 0)}
+            "a_corriger": c.get("a_corriger", 0), "a_verifier": c.get("a_verifier", 0),
+            "vfq_ecartes": base.compteurs_controles().get("ecarte", 0) if base else 0,
+            "vfq_stock": base.compteurs_langue().get("vfq", 0) if base else 0}
 
 
 # ================================================================ connexion
@@ -276,6 +334,7 @@ def resume():
                         "bloquees": ETAT["atelier"].bloque(), "en_cours": ETAT["atelier"].en_cours,
                         "refus": ETAT["atelier"].refus_generaux() if not ETAT["atelier"].en_cours else []},
         "dossier_lisible": _racine_lisible(ETAT["cfg"]),
+        "langue": _resume_langue(),
         "dernier_parcours": moteur.dernier_parcours,
     }
 
@@ -383,6 +442,109 @@ def rearmer_corrections(request: Request):
     _meme_origine(request)
     ETAT["atelier"].rearmer()
     return {"ok": True}
+
+
+# ================================================================ langue (0.3.0)
+
+MAX_WEBHOOK_OCTETS = 1024 * 1024
+LONGUEUR_MIN_WEBHOOK = 16
+
+
+def _mot_de_passe_webhook(request: Request) -> str:
+    """Radarr « Connect › Webhook » envoie identifiant et mot de passe en Basic ; le mot de passe est le jeton.
+    Un programme peut aussi envoyer « Authorization: Bearer … ». Jamais de jeton dans l'adresse (journaux)."""
+    brut = (request.headers.get("authorization") or "").strip()
+    if brut.lower().startswith("basic "):
+        try:
+            decode = base64.b64decode(brut[6:].strip(), validate=True).decode("utf-8", "replace")
+        except (binascii.Error, ValueError):
+            return ""
+        return decode.split(":", 1)[1] if ":" in decode else ""
+    if brut.lower().startswith("bearer "):
+        return brut[7:].strip()
+    return ""
+
+
+@app.post("/externe/radarr")
+async def webhook_radarr(request: Request):
+    """Webhook de Radarr (import, mise à niveau, test). Mot de passe vide dans la stack : porte fermée (404)."""
+    attendu = ETAT["cfg"].webhook_jeton
+    if len(attendu) < LONGUEUR_MIN_WEBHOOK:           # vide ou trop court : porte fermée (Ultron, 12/12/2026)
+        raise HTTPException(404, "Not Found")
+    if not maison.jeton_valide(_mot_de_passe_webhook(request), (attendu,)):
+        raise HTTPException(401, "Identifiants du webhook invalides.")
+    brut = await request.body()
+    if len(brut) > MAX_WEBHOOK_OCTETS:
+        raise HTTPException(413, "Évènement trop gros.")
+    try:
+        corps = json.loads(brut or b"{}")
+    except ValueError:
+        raise HTTPException(400, "JSON illisible.") from None
+    if not isinstance(corps, dict):
+        raise HTTPException(400, "Objet JSON attendu.")
+    cid = ETAT["controleur"].recevoir(corps)
+    if cid is None:
+        return {"ok": True, "ignore": str(corps.get("eventType") or "")}
+    return JSONResponse({"ok": True, "controle": cid}, status_code=202)
+
+
+def _resume_langue() -> dict:
+    base: Base = ETAT["base"]
+    controleur: vfq.Controleur = ETAT["controleur"]
+    return {"stock": base.compteurs_langue(), "controles": base.compteurs_controles(),
+            "equipes": len(controleur.equipes_proposees()), "en_cours": controleur.en_cours,
+            "webhook_ouvert": len(ETAT["cfg"].webhook_jeton) >= LONGUEUR_MIN_WEBHOOK, "radarr_regle": ETAT["radarr"].regle,
+            "bazarr_regle": ETAT["bazarr"].regle}
+
+
+def _controle(r) -> dict:
+    return {k: r[k] for k in ("id", "recu_le", "fini_le", "titre", "sortie", "equipe", "langue", "action", "message")}
+
+
+@app.get("/api/langue")
+def langue():
+    return {**_resume_langue(), "propositions": ETAT["controleur"].equipes_proposees(),
+            "exclues": [{"equipe": r["equipe"], "le": r["le"]} for r in ETAT["base"].equipes_exclues()]}
+
+
+@app.get("/api/langue/controles")
+def langue_controles(action: str = "", limite: int = 200):
+    if action and action not in ("en_attente", "garde", "ecarte", "signale", "sous_titres", "echec"):
+        raise HTTPException(400, "Action inconnue.")
+    return {"controles": [_controle(r) for r in ETAT["base"].controles(action, max(1, min(limite, 1000)))]}
+
+
+@app.get("/api/langue/stock")
+def langue_stock(etat: str = "vfq"):
+    if etat not in ("vff", "vfq", "sans_fr", "echec"):
+        raise HTTPException(400, "État de langue inconnu.")
+    films = []
+    for r in ETAT["base"].langues_stock(etat):
+        try:
+            raisons = json.loads(r["raisons"] or "[]")
+        except ValueError:
+            raisons = []
+        films.append({"id": r["id"], "titre": r["titre"], "fichier": r["fichier"], "etat": r["etat"],
+                      "raisons": raisons, "lu_le": r["lu_le"]})
+    return {"films": films}
+
+
+@app.post("/api/langue/equipes/exclure")
+async def exclure_equipe(request: Request):
+    _meme_origine(request)
+    try:
+        corps = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON illisible.") from None
+    if not isinstance(corps, dict):
+        raise HTTPException(400, "Objet JSON attendu.")
+    try:
+        equipes = await asyncio.to_thread(ETAT["controleur"].exclure_equipe, str(corps.get("equipe", "")))
+    except vfq.RefusControle as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:                          # noqa: BLE001 — Radarr injoignable…
+        raise HTTPException(503, maison.message_erreur(exc)) from exc
+    return {"ok": True, "exclues": equipes}
 
 
 # ================================================================ réglages (contrat 2)

@@ -29,7 +29,7 @@
   let erreurResume = $state('')
 
   // Ce qui attend une décision : à corriger, à vérifier, échecs d'analyse
-  const aTraiter = $derived(resume ? (resume.compteurs.a_corriger ?? 0) + (resume.compteurs.echec_correction ?? 0) + (resume.compteurs.a_verifier ?? 0) + (resume.compteurs.echec ?? 0) : 0)
+  const aTraiter = $derived(resume ? (resume.compteurs.a_corriger ?? 0) + (resume.compteurs.echec_correction ?? 0) + (resume.compteurs.a_verifier ?? 0) + (resume.compteurs.echec ?? 0) + (resume.langue?.equipes ?? 0) : 0)
 
   function lirePage() {
     const p = location.hash.replace('#/', '')

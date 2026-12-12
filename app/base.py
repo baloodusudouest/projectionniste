@@ -58,6 +58,36 @@ CREATE TABLE IF NOT EXISTS corrections (
     duree_s     REAL,
     plex        TEXT
 );
+-- 0.3.0 : langue des pistes du stock (signalement seulement, jamais de suppression). Signature = celle du film.
+CREATE TABLE IF NOT EXISTS langues (
+    chemin   TEXT PRIMARY KEY,
+    taille   INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    etat     TEXT NOT NULL,           -- vff | vfq | sans_fr | echec
+    raisons  TEXT NOT NULL DEFAULT '[]',
+    lu_le    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS langues_etat ON langues (etat);
+-- 0.3.0 : un contrôle par import signalé par Radarr (webhook). action : en_attente | garde | ecarte | signale |
+-- sous_titres | echec. L'évènement brut (sans clé) est gardé pour reprendre après un redémarrage.
+CREATE TABLE IF NOT EXISTS controles (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    recu_le     TEXT NOT NULL,
+    fini_le     TEXT,
+    radarr_id   INTEGER,
+    titre       TEXT NOT NULL,
+    sortie      TEXT,
+    equipe      TEXT,
+    langue      TEXT,
+    action      TEXT NOT NULL DEFAULT 'en_attente',
+    message     TEXT,
+    evenement   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS controles_film ON controles (radarr_id);
+CREATE TABLE IF NOT EXISTS equipes_exclues (
+    equipe TEXT PRIMARY KEY COLLATE NOCASE,
+    le     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     cle    TEXT PRIMARY KEY,
     valeur TEXT NOT NULL
@@ -290,3 +320,89 @@ class Base:
     def nombre_analyses(self) -> int:
         marques = ",".join("?" * len(ETATS_FINIS))
         return int(self._lire(f"SELECT COUNT(*) AS n FROM films WHERE etat IN ({marques})", ETATS_FINIS)[0]["n"])
+
+    # ---------------------------------------------------------------- langue du stock (0.3.0)
+
+    def langues_a_lire(self, limite: int = 50) -> list[sqlite3.Row]:
+        """Films du parcours dont la langue n'a jamais été lue, ou dont le fichier a changé depuis."""
+        return self._lire("SELECT f.chemin, f.taille, f.mtime_ns FROM films f LEFT JOIN langues l ON l.chemin = f.chemin "
+                          "WHERE l.chemin IS NULL OR l.taille <> f.taille OR l.mtime_ns <> f.mtime_ns "
+                          "ORDER BY f.chemin LIMIT ?", (int(limite),))
+
+    def enregistrer_langue(self, chemin: str, taille: int, mtime_ns: int, etat: str, raisons: list[str]) -> None:
+        with self.transaction() as c:
+            c.execute("INSERT INTO langues (chemin, taille, mtime_ns, etat, raisons, lu_le) VALUES (?, ?, ?, ?, ?, ?) "
+                      "ON CONFLICT(chemin) DO UPDATE SET taille = excluded.taille, mtime_ns = excluded.mtime_ns, "
+                      "etat = excluded.etat, raisons = excluded.raisons, lu_le = excluded.lu_le",
+                      (chemin, taille, mtime_ns, etat, json.dumps(raisons, ensure_ascii=False), maintenant()))
+
+    def compteurs_langue(self) -> dict[str, int]:
+        """Langue du stock, seulement pour les films encore présents (jointure avec le parcours)."""
+        c = {"vff": 0, "vfq": 0, "sans_fr": 0, "echec": 0, "a_lire": 0}
+        for r in self._lire("SELECT l.etat, COUNT(*) AS n FROM langues l JOIN films f ON f.chemin = l.chemin "
+                            "AND f.taille = l.taille AND f.mtime_ns = l.mtime_ns GROUP BY l.etat"):
+            c[r["etat"]] = r["n"]
+        c["a_lire"] = int(self._lire("SELECT COUNT(*) AS n FROM films f LEFT JOIN langues l ON l.chemin = f.chemin "
+                                     "WHERE l.chemin IS NULL OR l.taille <> f.taille OR l.mtime_ns <> f.mtime_ns")[0]["n"])
+        return c
+
+    def langues_stock(self, etat: str, limite: int = 500) -> list[sqlite3.Row]:
+        return self._lire("SELECT f.id, f.titre, f.fichier, l.etat, l.raisons, l.lu_le FROM langues l JOIN films f "
+                          "ON f.chemin = l.chemin AND f.taille = l.taille AND f.mtime_ns = l.mtime_ns WHERE l.etat = ? "
+                          "ORDER BY f.titre COLLATE NOCASE LIMIT ?", (etat, int(limite)))
+
+    # ---------------------------------------------------------------- contrôles des imports (0.3.0)
+
+    def ouvrir_controle(self, radarr_id: int | None, titre: str, sortie: str, equipe: str, evenement: dict) -> int:
+        with self.transaction() as c:
+            return int(c.execute("INSERT INTO controles (recu_le, radarr_id, titre, sortie, equipe, evenement) "
+                                 "VALUES (?, ?, ?, ?, ?, ?)",
+                                 (maintenant(), radarr_id, titre, sortie, equipe,
+                                  json.dumps(evenement, ensure_ascii=False))).lastrowid)
+
+    def noter_controle(self, cid: int, **champs) -> None:
+        autorises = {"action", "message", "langue", "equipe"}
+        champs = {k: v for k, v in champs.items() if k in autorises}
+        if not champs:
+            return
+        if champs.get("action", "en_attente") != "en_attente":
+            champs["fini_le"] = maintenant()
+        with self.transaction() as c:
+            c.execute(f"UPDATE controles SET {', '.join(f'{k} = ?' for k in champs)} WHERE id = ?", [*champs.values(), cid])
+
+    def controle(self, cid: int) -> sqlite3.Row | None:
+        lignes = self._lire("SELECT * FROM controles WHERE id = ?", (int(cid),))
+        return lignes[0] if lignes else None
+
+    def controles(self, action: str = "", limite: int = 200) -> list[sqlite3.Row]:
+        if action:
+            return self._lire("SELECT * FROM controles WHERE action = ? ORDER BY id DESC LIMIT ?", (action, int(limite)))
+        return self._lire("SELECT * FROM controles ORDER BY id DESC LIMIT ?", (int(limite),))
+
+    def controles_en_attente(self) -> list[sqlite3.Row]:
+        return self._lire("SELECT * FROM controles WHERE action = 'en_attente' ORDER BY id")
+
+    def compteurs_controles(self) -> dict[str, int]:
+        c = {"en_attente": 0, "garde": 0, "ecarte": 0, "signale": 0, "sous_titres": 0, "echec": 0}
+        for r in self._lire("SELECT action, COUNT(*) AS n FROM controles GROUP BY action"):
+            c[r["action"]] = r["n"]
+        return c
+
+    def ecarts_du_film(self, radarr_id: int) -> int:
+        return int(self._lire("SELECT COUNT(*) AS n FROM controles WHERE radarr_id = ? AND action = 'ecarte'",
+                              (int(radarr_id),))[0]["n"])
+
+    def equipes_fautives(self, minimum: int = 2) -> list[sqlite3.Row]:
+        """Équipes de sortie écartées au moins `minimum` fois pour VFQ seul, pas encore exclues."""
+        return self._lire("SELECT c.equipe AS equipe, COUNT(*) AS n, MAX(c.recu_le) AS dernier FROM controles c "
+                          "WHERE c.action = 'ecarte' AND COALESCE(c.equipe, '') <> '' "
+                          "AND c.equipe NOT IN (SELECT equipe FROM equipes_exclues) "
+                          "GROUP BY c.equipe COLLATE NOCASE HAVING COUNT(*) >= ? ORDER BY n DESC, equipe", (int(minimum),))
+
+    def exclure_equipe(self, equipe: str) -> None:
+        with self.transaction() as c:
+            c.execute("INSERT INTO equipes_exclues (equipe, le) VALUES (?, ?) ON CONFLICT(equipe) DO NOTHING",
+                      (equipe, maintenant()))
+
+    def equipes_exclues(self) -> list[sqlite3.Row]:
+        return self._lire("SELECT * FROM equipes_exclues ORDER BY equipe")

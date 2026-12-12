@@ -2,6 +2,7 @@
   // « À traiter » : ce qui attend une décision. Une tuile par type avec son nombre ; une tuile ouvre sa liste.
   import { nombre } from '$lib/format.js'
   import ListeFilms from '$lib/ListeFilms.svelte'
+  import LangueTraiter from '$lib/LangueTraiter.svelte'
 
   let { resume, erreur = '', ondeconnecte } = $props()
 
@@ -55,4 +56,6 @@
       <ListeFilms etat={ouvert} vide="Rien à traiter ici." {ondeconnecte} />
     {/key}
   </section>
+
+  <LangueTraiter lectureSeule={resume.lecture_seule} {ondeconnecte} />
 {/if}

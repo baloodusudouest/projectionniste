@@ -1,5 +1,17 @@
 # Journal des versions
 
+## 0.3.0 — 12 décembre 2026 (contrôle de la langue à l'import)
+Dossier de l'évolution : `docs/dossier.md`, section « 0.3.0 » en fin de fichier.
+- **Webhook de Radarr** `POST /externe/radarr` (« Connect › Webhook », On Import et On Upgrade) : identifiant libre, mot de passe = `PROJECTIONNISTE_RADARR_WEBHOOK_JETON` (Basic, ou Bearer) ; vide ou moins de 16 caractères : porte fermée (404) ; jamais de jeton dans l'adresse. « Test » et les autres évènements sont ignorés (200). Chaque import ouvre un contrôle en base, repris au redémarrage.
+- **Langue des pistes** (`app/langue.py`) : `mkvmerge -J` (étiquette IETF), ffprobe pour les autres formats. `fr-CA` ou titre VFQ/Québec/Canadien = québécois ; `fr-FR`, titre VFF/TrueFrench, ou piste française sans précision = VFF ; VFF + VFQ = VFF.
+- **VFQ seul** sur un film qui n'est pas de VO française : sortie marquée en échec chez Radarr (liste noire ; Radarr relance la recherche, sinon Projectionniste la demande), fichier supprimé par Radarr (corbeille de Radarr exigée). Garde-fous : lecture seule, 3 écarts au plus par film, corbeille de Radarr désactivée, sortie introuvable (import manuel), fichier invisible 10 min après l'import → signalé seulement.
+- **VO française en VFQ** : jamais supprimée ; sous-titres français complets demandés à Bazarr (`PATCH /api/movies/subtitles`) s'il n'y en a ni dans le fichier ni à côté ; nouvel essai jusqu'à 1 h si Bazarr ne connaît pas encore le film.
+- **Équipes de sortie** : à 2 sorties écartées, l'équipe est proposée ; le bouton « Exclure dans Radarr » ajoute une condition « Équipes exclues (Projectionniste) » au format « MULTi présumé VFF » (copie du format gardée dans les données, relecture après écriture).
+- **Stock** : langue de chaque film lue en tâche de fond (en-têtes seulement), signalée, jamais supprimée.
+- **Écrans** : À traiter › Langue (VFQ écartés, À regarder, VFQ dans le stock, Équipes à exclure) ; Connexion : fiches Radarr (alerte si la corbeille est désactivée ou si Radarr cesse de suivre les films supprimés) et Bazarr. `/health` : `vfq_ecartes`, `vfq_stock`.
+- Variables : `PROJECTIONNISTE_RADARR_URL`, `PROJECTIONNISTE_RADARR_JETON`, `PROJECTIONNISTE_RADARR_RACINE`, `PROJECTIONNISTE_RADARR_WEBHOOK_JETON`, `PROJECTIONNISTE_BAZARR_URL`, `PROJECTIONNISTE_BAZARR_JETON`.
+- Tests : 274 (faux Radarr et faux Bazarr, vrais petits fichiers .mkv à pistes fr-CA / fr-FR, écrans PC et iPhone). **Jamais essayé sur la vraie installation.**
+
 ## 0.2.0 — 12 décembre 2026 (classement fiable et palier 2 : correction sur bouton)
 Avenant du dossier (`docs/dossier.md`, fin de fichier), cadré sur le rapport réel de la 0.1.1 et attaqué par Ultron.
 - **Classement** : tolérance de 2 px (un écart de 1 px entre haut et bas n'est plus « à corriger ») ; présence du DV lue avant le codec (un H.264, VC-1, AV1… sans DV est « Sans DV », plus « non pris en charge ») ; DV annoncé sans RPU = Sans DV ; ffprobe en échec : second essai par `mkvmerge -J` ; fichier abîmé : « Fichier illisible ou mal formé : à retélécharger » ; délai de dovi_tool selon la taille (3 min par Go, 30 min au moins, au lieu de 6 h fixes).

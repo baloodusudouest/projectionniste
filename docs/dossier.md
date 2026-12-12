@@ -219,3 +219,35 @@ Cadrage du 12/12/2026, après lecture du rapport réel de la 0.1.1 (3 413 films)
 
 ## Jamais essayé sur la vraie installation (0.2.0)
 Le remplacement sur le NAS (corbeille DSM, `st_dev`, propriétaire), l'API Plex réelle, la durée de la mesure des bandes sur le J4125, la réaction de Radarr à un fichier remplacé.
+
+---
+
+# 0.3.0 — contrôle de la langue (évolution du 12/12/2026)
+
+## 1. But
+Écarter les films importés par Radarr qui n'ont qu'une piste audio québécoise, sans jamais supprimer un film dont c'est la version originale. Radarr accepte depuis le 12/12/2026 une sortie « MULTi » sans marque québécoise comme VFF (format « MULTi présumé VFF ») et « FRENCH » seul pour un film de langue originale française (format « VO française (FRENCH) ») : seul le fichier dit la vérité.
+
+## 2. Écrans
+À traiter › Langue : VFQ écartés, À regarder (signalés et échecs), VFQ dans le stock, Équipes à exclure (bouton). Connexion : Radarr, Bazarr.
+
+## 3. Données et flux
+Radarr → webhook `POST /externe/radarr` (Basic, mot de passe propre). Projectionniste → Radarr (API v3 : film, historique, `history/failed`, `moviefile`, `command`, `config`, `customformat`) et → Bazarr (`PATCH /api/movies/subtitles`). Chemins : `PROJECTIONNISTE_RADARR_RACINE` (vu par Radarr) correspond à `FILMS_ROOT`.
+
+## 4. Règles
+- Piste française : `fr-CA` ou titre VFQ/VQ/Québec/Québécois/Canadien/Canadian → québécoise ; `fr-XX` autre, titre VFF/VF2/VFi/TrueFrench/France, ou sans précision → VFF (choix du propriétaire : une piste « fre » sans titre est considérée VFF).
+- VFQ seul et VO non française → écarté (si ni lecture seule, ni 3 écarts déjà, ni corbeille de Radarr désactivée, ni sortie introuvable). VO française → sous-titres français complets par Bazarr s'il n'y en a pas.
+- Stock : signalé seulement. Équipes : proposées à 2 écarts, exclues sur bouton.
+
+## 5. Sécurité
+Mot de passe du webhook en temps constant, 16 caractères au moins, jamais dans l'adresse. Clés de Radarr et Bazarr en en-tête. Lecture seule : rien n'est écrit chez Radarr ni Bazarr. Le dossier des films n'est jamais écrit par ce contrôle (la suppression est faite par Radarr, dans sa corbeille).
+
+## 6. Critères de fin
+Règles couvertes (fr-FR, fr-CA, titres, sans précision, VFF + VFQ, sans français) ; webhook (fermé, faux mot de passe, jeton dans l'adresse refusé, Test ignoré) ; VFQ seul → appels Radarr attendus ; VFF → aucun ; VO française → Bazarr (avec film pas encore connu) ; lecture seule prouvée ; limite de 3 écarts ; équipe proposée à 2, bouton → format réécrit sans perdre ses conditions ; écrans PC et iPhone ; contrôles verts.
+
+## Arbitrages d'Ultron (porte du 12/12/2026)
+Retenus : alerte si Radarr cesse de suivre les films supprimés ou si sa corbeille est désactivée ; mise à niveau (l'ancien VFF est dans la corbeille de Radarr) ; fichier attendu 10 min ; copie du format avant écriture et relecture ; Bazarr réessayé jusqu'à 1 h ; évènement « Test » ; mot de passe propre au webhook (pas `MAISON_JETON`) ; 16 caractères au moins. Accepté : une piste « fre » sans titre passe pour du VFF.
+Écart de construction : Projectionniste ne lie plus l'original dans `#recycle` lui-même : la corbeille de Radarr (`/Films/#recycle/`, 7 jours, relevée le 12/12/2026) s'en charge ; Radarr relance lui-même la recherche après un échec (« Redownload failed » actif).
+
+## Jamais essayé sur la vraie installation (0.3.0)
+Le webhook réel de Radarr, l'API réelle de Bazarr, la correspondance des chemins QNAP / Synology, les vraies étiquettes de pistes des sorties françaises, la durée de lecture du stock sur le NAS.
+

@@ -17,7 +17,13 @@ services:
       - FILMS_ROOT=${FILMS_ROOT}                           # racine du parcours : le même chemin que dans Plex, racine du dossier partagé (#recycle)
       - PROJECTIONNISTE_PLEX_URL=${PROJECTIONNISTE_PLEX_URL:-}       # adresse de Plex (ex. http://<NAS>:32400) ; vide : corrections refusées
       - PROJECTIONNISTE_PLEX_JETON=${PROJECTIONNISTE_PLEX_JETON:-}   # X-Plex-Token : lectures en cours, actualisation d'un dossier
-      - PROJECTIONNISTE_LECTURE_SEULE=${PROJECTIONNISTE_LECTURE_SEULE:-}   # « oui » : aucune correction
+      - PROJECTIONNISTE_LECTURE_SEULE=${PROJECTIONNISTE_LECTURE_SEULE:-}   # « oui » : aucune correction, aucune écriture chez Radarr ni Bazarr
+      - PROJECTIONNISTE_RADARR_URL=${PROJECTIONNISTE_RADARR_URL:-}             # 0.3.0 : adresse de Radarr (ex. http://<QNAP>:7878)
+      - PROJECTIONNISTE_RADARR_JETON=${PROJECTIONNISTE_RADARR_JETON:-}         # clé d'API de Radarr (en-tête X-Api-Key)
+      - PROJECTIONNISTE_RADARR_RACINE=${PROJECTIONNISTE_RADARR_RACINE:-}       # dossier des films vu par Radarr (ex. /Films) = FILMS_ROOT
+      - PROJECTIONNISTE_RADARR_WEBHOOK_JETON=${PROJECTIONNISTE_RADARR_WEBHOOK_JETON:-}   # mot de passe du webhook (16 caractères au moins) ; vide : fermé
+      - PROJECTIONNISTE_BAZARR_URL=${PROJECTIONNISTE_BAZARR_URL:-}             # adresse de Bazarr (ex. http://<QNAP>:6767)
+      - PROJECTIONNISTE_BAZARR_JETON=${PROJECTIONNISTE_BAZARR_JETON:-}         # clé d'API de Bazarr (en-tête X-API-KEY)
     volumes:
       - ${FILMS_ROOT}:${FILMS_ROOT}                        # les films : écriture sur le bouton « Corriger » seulement (0.2.0)
       - ${DOCKER_ROOT}/projectionniste:/data               # base SQLite, fichiers de travail, copies de la base

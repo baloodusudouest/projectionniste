@@ -108,6 +108,15 @@ def adresse(tmp_path_factory):
                        143872 if l5 else None, json.dumps([raison] if raison else [], ensure_ascii=False), titre))
         c.execute("UPDATE films SET etat = 'correct', largeur = 3840, hauteur = 2160, profil = 8, compat = 1, "
                   "raisons = '[\"Zone utile L5 entièrement à zéro.\"]' WHERE titre LIKE 'Film de remplissage%'")
+    # 0.3.0 : langue — deux imports écartés de la même équipe (proposition d'exclusion), un signalé, un VFQ du stock
+    for titre, action, message in (("Film québécois un (2030)", "ecarte", "Seulement du québécois : sortie en liste noire."),
+                                   ("Film québécois deux (2030)", "ecarte", "Seulement du québécois : sortie en liste noire."),
+                                   ("Film sans sortie connue (2030)", "signale", "Seulement du québécois, mais la sortie "
+                                                                                 "téléchargée est introuvable (import manuel ?) : à voir à la main.")):
+        cid = base.ouvrir_controle(1, titre, "Film.2030.MULTi.1080p.WEB.H265-EQUIPEDEMO", "EQUIPEDEMO", {})
+        base.noter_controle(cid, action=action, message=message, langue="vfq")
+    chemin = base._lire("SELECT chemin, taille, mtime_ns FROM films WHERE titre = 'Film propre un (2030)'")[0]
+    base.enregistrer_langue(chemin["chemin"], chemin["taille"], chemin["mtime_ns"], "vfq", ["Seulement du québécois : 1 piste."])
     yield f"http://127.0.0.1:{port}"
     serveur.should_exit = True
     main.ETAT.clear()
@@ -212,7 +221,7 @@ def test_a_traiter_tuiles_avec_nombre_et_listes(navigateur, adresse, taille):
     groupe.get_by_role("button", name="Échecs d'analyse : 1").click()
     page.get_by_role("list", name="Films").get_by_text("Film illisible (2030)", exact=True).wait_for()
     # le compteur de l'onglet compte ce qui attend une décision : 2 + 1 + 1
-    assert page.get_by_role("link", name="À traiter, 4 en attente de décision").count() == 1
+    assert page.get_by_role("link", name="À traiter, 5 en attente de décision").count() == 1
     sans_debordement(page)
     assert erreurs == []
     page.close()
@@ -221,6 +230,10 @@ def test_a_traiter_tuiles_avec_nombre_et_listes(navigateur, adresse, taille):
 @pytest.mark.parametrize("taille", TAILLES)
 def test_connexion_dossier_des_films(navigateur, adresse, taille):
     page, erreurs = ouvrir(navigateur, adresse, taille, "connexion")
+    # 0.3.0 : quatre services (dossier, Plex, Radarr, Bazarr) : le composant commun passe en tuiles, on ouvre la fiche
+    for nom in ("Radarr", "Bazarr"):
+        page.get_by_role("button", name=nom).first.wait_for()
+    page.get_by_role("button", name="Dossier des films").first.click()
     page.get_by_role("heading", name="Dossier des films").wait_for()
     carte = page.locator("article", has=page.get_by_role("heading", name="Dossier des films"))
     assert "bouton" in carte.inner_text() and "corbeille" in carte.inner_text()
@@ -288,5 +301,27 @@ def test_navigation_quatre_entrees_dans_le_meme_ordre(navigateur, adresse, taill
     noms = [liens.nth(i).get_attribute("aria-label") for i in range(4)]
     assert noms[0] == "Salle" and noms[1].startswith("À traiter") and noms[2:] == ["Connexion", "Réglages"]
     assert page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(21, 19, 17)"        # toujours sombre
+    assert erreurs == []
+    page.close()
+
+
+@pytest.mark.parametrize("taille", TAILLES)
+def test_a_traiter_langue(navigateur, adresse, taille):
+    """0.3.0 : tuiles de langue, liste des imports écartés, stock, équipe proposée (bouton coupé en lecture seule)."""
+    page, erreurs = ouvrir(navigateur, adresse, taille, "a-traiter")
+    groupe = page.get_by_role("group", name="Langue : ce qui attend")
+    groupe.get_by_role("button", name="VFQ écartés : 2").wait_for()
+    for nom in ("À regarder : 1", "VFQ dans le stock : 1", "Équipes à exclure : 1"):
+        groupe.get_by_role("button", name=nom).wait_for()
+    page.get_by_role("list", name="Contrôles d'import").get_by_text("Film québécois deux (2030)").wait_for()
+    groupe.get_by_role("button", name="VFQ dans le stock : 1").click()
+    page.get_by_role("list", name="Films du stock en VFQ").get_by_text("Film propre un (2030)", exact=True).wait_for()
+    groupe.get_by_role("button", name="Équipes à exclure : 1").click()
+    equipes = page.get_by_role("list", name="Équipes proposées")
+    equipes.get_by_text("EQUIPEDEMO").wait_for()
+    assert equipes.get_by_role("button", name="Exclure dans Radarr").is_disabled()       # démonstration en lecture seule
+    groupe.get_by_role("button", name="À regarder : 1").click()
+    page.get_by_text("import manuel").wait_for()
+    sans_debordement(page)
     assert erreurs == []
     page.close()
