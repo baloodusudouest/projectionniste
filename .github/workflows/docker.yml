@@ -46,7 +46,7 @@ jobs:
           if timeout 30 docker run --rm essai:local >/dev/null 2>&1; then echo "a démarré sans mot de passe"; exit 1; fi
           mkdir -p "$RUNNER_TEMP/donnees" "$RUNNER_TEMP/films/Film inventé (2030)"   # dossier de données à un compte ordinaire, comme sur le NAS (root est refusé)
           docker run -d --name essai -v "$RUNNER_TEMP/donnees:/data" -v "$RUNNER_TEMP/films:/films:ro" \
-            -e MAISON_PASSWORD=essai-essai-essai -e FILMS_ROOT=/films -p 8109:8109 essai:local
+            -e MAISON_PASSWORD=essai-essai-essai -e FILMS_ROOT=/films -e PROJECTIONNISTE_LECTURE_SEULE=oui -p 8109:8109 essai:local
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:8109/health >/dev/null && break; sleep 1; done
           docker logs essai 2>&1 | tail -20
           curl -fs http://127.0.0.1:8109/health
@@ -62,6 +62,12 @@ jobs:
           python3 -c "import json,sys; r=json.load(open(sys.argv[1])); assert r['outils']['dovi_tool']=='2.3.4' and r['outils']['mkvmerge'] and r['outils']['ffprobe'] and r['dossier_lisible'] and r['lecture_seule'], r" "$RUNNER_TEMP/resume.json"
           # Critère 8 : le montage :ro interdit toute écriture dans les films, même à root
           if docker exec essai sh -c 'touch /films/ecriture-interdite'; then echo "écriture possible dans les films"; exit 1; fi
+      # 0.2.0 : analyse, mesure des bandes et correction avec les outils de l'IMAGE (Debian : ffmpeg 5.1, mkvmerge 74),
+      # pas seulement ceux d'Ubuntu de la CI : options de cropdetect, filter_units, timestamps_v2, inject-rpu --no-add-aud
+      - name: Correction avec les outils de l'image
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /tmp --entrypoint sh essai:local -c \
+            'cp -r /src /tmp/src && cd /tmp/src && pip install -q --no-cache-dir pytest==8.4.2 httpx==0.28.1 && python -m pytest -q -p no:cacheprovider tests/test_correction.py tests/test_analyse.py tests/test_classement.py'
       - uses: docker/build-push-action@v6
         with:
           context: .
