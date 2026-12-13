@@ -2,6 +2,8 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.5.2 (13 décembre 2026)** : tolérance du son et des sous-titres à 5 ms (2 ms constatés sur *Last Action Hero* et *The Mandalorian and Grogu*), la raison donne l'écart le plus grand ; rattrapage unique des films refusés à 2–5 ms et des corrections arrêtées. **Jamais essayé sur la vraie installation.**
+>
 > **0.5.1 (13 décembre 2026)** : correctif du faux « Contrôle rouge : les images ou le son diffèrent » qui refusait tous les vrais films (pistes TrueHD : horodatages recalculés à 1 ms près par mkvmerge, entrelacement changé). Comparaison des empreintes piste par piste, raison précise (piste, paquet) ; rattrapage unique des films refusés à tort. **Jamais essayé sur la vraie installation.**
 >
 > **0.5.0 (13 décembre 2026)** : file de corrections (ajout à la suite pendant une correction, un par un dans l'ordre), correction automatique en option (éteinte par défaut), « Tout ajouter à la file », échec d'un film sans blocage, pause de la file sur refus général ou lecture Plex. **Jamais essayé sur la vraie installation.**
@@ -41,7 +43,7 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 
 ## Prochaine étape
 
-00. **0.5.1** : mettre à jour l'image sur le NAS (la file en cours se termine d'abord : ne pas couper pendant Top Gun Maverick, ou accepter que la correction en cours soit annulée sans dégât), : au démarrage, les films refusés à tort (et celui arrêté en pleine correction) redeviennent « à corriger » tout seuls (une fois). Corriger d'abord un seul petit film, puis rouvrir la file (« Tout ajouter à la file »). Contrôle sur le Valerion.
+00. **0.5.2** (remplace l'étape 0.5.1) : mettre à jour l'image sur le NAS (la file en cours se termine d'abord : ne pas couper pendant Top Gun Maverick, ou accepter que la correction en cours soit annulée sans dégât), : au démarrage, les films refusés à tort (et celui arrêté en pleine correction) redeviennent « à corriger » tout seuls (une fois). Corriger d'abord un seul petit film, puis rouvrir la file (« Tout ajouter à la file »). Contrôle sur le Valerion.
 0. **Déployer 0.2.0 à 0.5.0 ensemble** (la 0.4.0 et la 0.5.0 n'ajoutent aucune variable ; la correction automatique est éteinte au premier démarrage) : stack (note `homelab yml` du coffre) avec les six variables `PROJECTIONNISTE_RADARR_*` et `PROJECTIONNISTE_BAZARR_*` ; dans Radarr, « Settings › Connect › + › Webhook » : URL `http://<NAS>:8109/externe/radarr`, méthode POST, « On Import » et « On Upgrade », identifiant au choix, mot de passe = `PROJECTIONNISTE_RADARR_WEBHOOK_JETON` ; bouton « Test » (attendu : 200). Bazarr était injoignable le 12/12/2026 : vérifier qu'il tourne.
 1. Stack : retirer `:ro` du montage des films, ajouter `PROJECTIONNISTE_PLEX_URL` et `PROJECTIONNISTE_PLEX_JETON` (note `homelab yml` du coffre), vérifier que la corbeille du dossier partagé Films est activée et que `#recycle` existe.
 2. Laisser finir la nouvelle analyse, relire « à corriger » (attendu : une poignée de vrais cas) et « à vérifier ».
@@ -66,7 +68,7 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 ## Pièges
 
 - **Échec de correction sans retour** : un film « échec de correction » ne revient dans la file que si son fichier change (nouvelle analyse). La 0.5.1 a dû rattraper les faux refus par une migration unique (`rattrapage_0_5_1`) ; un bouton « Réessayer » reste à décider.
-- **Empreintes (0.5.1)** : ne jamais comparer deux framemd5 ligne à ligne : l'entrelacement des pistes change au remultiplexage, et mkvmerge recalcule les horodatages TrueHD (1 ms d'écart, contenu identique). On compare piste par piste (`_comparer_empreintes`), vidéo exacte, son et sous-titres à 1 ms. Un film de test doit avoir les pistes des vrais films (TrueHD) : `film_complet(..., truehd=True)`.
+- **Empreintes (0.5.1)** : ne jamais comparer deux framemd5 ligne à ligne : l'entrelacement des pistes change au remultiplexage, et mkvmerge recalcule les horodatages TrueHD (1 ms d'écart, contenu identique). On compare piste par piste (`_comparer_empreintes`), vidéo exacte, son et sous-titres à 5 ms (0.5.2 ; 2 ms constatés en vrai). Un film de test doit avoir les pistes des vrais films (TrueHD) : `film_complet(..., truehd=True)`.
 
 - **File (0.5.0)** : le travailleur vit dans la boucle de l'appli (`Atelier.brancher`) ; depuis un fil (fin d'analyse), toujours passer par `signaler()` (`call_soon_threadsafe`). Les tests de la file remplacent `correction.corriger` par une fausse correction (`tests/test_file.py`) et mettent `atelier.periode_s` à 0,2 s. Le test d'écran qui met un film en file l'en retire à la fin (serveur partagé) ; tant qu'un film est en file, les autres fiches disent « Ajouter à la file » au lieu de « Corriger… ».
 

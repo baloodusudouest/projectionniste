@@ -176,8 +176,9 @@ def _duree_ns(info: dict) -> int:
     return int(((info.get("container") or {}).get("properties") or {}).get("duration") or 0)
 
 
-TOLERANCE_PTS_MS = 1   # son et sous-titres : mkvmerge recalcule certains horodatages (TrueHD : paquets de 1/1200 s,
-                        # arrondis à la ms) ; contenu et ordre des paquets restent comparés à l'identique. Vidéo : exact.
+TOLERANCE_PTS_MS = 5   # son et sous-titres : mkvmerge réarrondit leurs horodatages au remultiplexage (TrueHD, AAC, DTS :
+                        # 0 à 2 ms constatés, sans dérive ; 5 ms = 1/8 d'image à 24 i/s, imperceptible). Contenu et ordre
+                        # des paquets restent comparés à l'identique. Image : exacte.
 TYPES = {"video": "image", "audio": "son", "subtitle": "sous-titres"}
 
 
@@ -220,7 +221,8 @@ def _framemd5(fichier: Path, sortie: Path, masques: dict, delai: float) -> dict:
 
 def _comparer_empreintes(origine: dict, sortie: dict) -> str | None:
     """None si chaque piste a les mêmes paquets, dans le même ordre, de même taille et de même empreinte, aux mêmes
-    horodatages (tolérance de TOLERANCE_PTS_MS pour le son et les sous-titres). Sinon la première différence, en clair."""
+    horodatages (image exacte ; son et sous-titres à TOLERANCE_PTS_MS près). Sinon la différence, en clair : le premier
+    paquet au contenu différent, ou l'écart d'horodatage le plus grand de la piste (pour savoir de combien on est loin)."""
     if sorted(origine["paquets"]) != sorted(sortie["paquets"]):
         return f"{len(origine['paquets'])} pistes lues dans l'original, {len(sortie['paquets'])} dans la sortie"
     for piste in sorted(origine["paquets"], key=lambda x: int(x) if x.isdigit() else 999):
@@ -233,12 +235,15 @@ def _comparer_empreintes(origine: dict, sortie: dict) -> str | None:
             return f"{nom} : {len(a)} paquets dans l'original, {len(b)} dans la sortie"
         num, den = origine["tb"].get(piste, (1, 1000))
         tolerance = 0 if genre == "video" else max(1, round(TOLERANCE_PTS_MS * den / (1000 * num)))
+        pire, pire_n = 0, 0
         for n, (x, y) in enumerate(zip(a, b), start=1):
             if x[1:] != y[1:]:
                 return f"{nom} : paquet {n} au contenu différent"
-            if abs(x[0] - y[0]) > tolerance:
-                ecart_ms = abs(x[0] - y[0]) * num * 1000 / den
-                return f"{nom} : paquet {n} décalé de {ecart_ms:g} ms"
+            if abs(x[0] - y[0]) > pire:
+                pire, pire_n = abs(x[0] - y[0]), n
+        if pire > tolerance:
+            ecart_ms = pire * num * 1000 / den
+            return f"{nom} : décalée jusqu'à {ecart_ms:g} ms (paquet {pire_n}), tolérance {0 if genre == 'video' else TOLERANCE_PTS_MS} ms"
     return None
 
 

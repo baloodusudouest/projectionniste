@@ -7,6 +7,7 @@ Rien ici ne touche au dossier des films.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -119,6 +120,13 @@ def maintenant() -> str:
 
 
 RAISONS_RATTRAPAGE_0_5_1 = ("Contrôle rouge : les images ou le son diffèrent de l'original.",)
+_DECALE_0_5_1 = re.compile(r"^Contrôle rouge : les images ou le son diffèrent de l'original \(piste \d+ "
+                           r"\((?:son|sous-titres)\) : paquet \d+ décalé de (\d+(?:\.\d+)?) ms\)\.$")
+
+
+def _decale_tolere_0_5_2(raison: str) -> bool:
+    m = _DECALE_0_5_1.match(raison)
+    return bool(m) and float(m.group(1)) <= 5
 
 
 class Base:
@@ -185,12 +193,12 @@ class Base:
                           "ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur", (str(version),))
         return n
 
-    def rattrapage_0_5_1(self) -> int:
-        """Une seule fois, au premier démarrage de la 0.5.1 : les films refusés par le faux contrôle des empreintes
-        (0.2.0 à 0.5.0, pistes TrueHD) ou arrêtés en pleine correction redeviennent « à corriger » ; rien n'avait été
-        remplacé. Rend le nombre de films remis. Un « échec de correction » n'a sinon aucun chemin de retour."""
+    def _rattraper(self, cle: str, version: str, garder) -> int:
+        """Une seule fois (clé `cle` dans meta) : les films en « échec de correction » dont la première raison passe
+        `garder` redeviennent « à corriger » (rien n'avait été remplacé). Rend le nombre de films remis.
+        Un « échec de correction » n'a sinon aucun chemin de retour."""
         with self.transaction() as c:
-            if c.execute("SELECT 1 FROM meta WHERE cle = 'rattrapage_0_5_1'").fetchone():
+            if c.execute("SELECT 1 FROM meta WHERE cle = ?", (cle,)).fetchone():
                 return 0
             n = 0
             for f in c.execute("SELECT id, raisons FROM films WHERE etat = 'echec_correction'").fetchall():
@@ -199,13 +207,25 @@ class Base:
                 except ValueError:
                     raisons = []
                 premiere = str(raisons[0]) if raisons else ""
-                if premiere in RAISONS_RATTRAPAGE_0_5_1 or premiere.startswith("Appli arrêtée pendant la correction"):
+                if garder(premiere):
                     c.execute("UPDATE films SET etat = 'a_corriger', raisons = ? WHERE id = ?",
-                              (json.dumps(["Remis « à corriger » par la 0.5.1 : le refus précédent venait d'un défaut du "
-                                           "contrôle, rien n'avait été remplacé."], ensure_ascii=False), f["id"]))
+                              (json.dumps([f"Remis « à corriger » par la {version} : le refus précédent venait d'un "
+                                           "défaut du contrôle ou d'un arrêt de l'appli, rien n'avait été remplacé."],
+                                          ensure_ascii=False), f["id"]))
                     n += 1
-            c.execute("INSERT INTO meta (cle, valeur) VALUES ('rattrapage_0_5_1', ?)", (str(n),))
+            c.execute("INSERT INTO meta (cle, valeur) VALUES (?, ?)", (cle, str(n)))
         return n
+
+    def rattrapage_0_5_1(self) -> int:
+        """0.5.1 : faux contrôle des empreintes (0.2.0 à 0.5.0) et corrections arrêtées."""
+        return self._rattraper("rattrapage_0_5_1", "0.5.1", lambda r: r in RAISONS_RATTRAPAGE_0_5_1
+                               or r.startswith("Appli arrêtée pendant la correction"))
+
+    def rattrapage_0_5_2(self) -> int:
+        """0.5.2 : son ou sous-titres refusés pour un horodatage décalé de 2 à 5 ms (tolérance de la 0.5.1 : 1 ms) et
+        corrections arrêtées."""
+        return self._rattraper("rattrapage_0_5_2", "0.5.2", lambda r: r.startswith(
+            "Appli arrêtée pendant la correction") or _decale_tolere_0_5_2(r))
 
     # ---------------------------------------------------------------- parcours
 

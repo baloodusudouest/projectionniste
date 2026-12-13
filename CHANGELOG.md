@@ -1,5 +1,12 @@
 # Journal des versions
 
+## 0.5.2 — 13 décembre 2026 (tolérance du son à 5 ms, écart le plus grand dans la raison)
+- **Constat sur l'installation (0.5.1)** : *Last Action Hero* (Bluray, piste 1) et *The Mandalorian and Grogu* (WEB-DL, piste 3) refusés pour un paquet de son « décalé de 2 ms » ; la tolérance de la 0.5.1 était 1 ms.
+- **Mesure** : mkvmerge réarrondit les horodatages du son au remultiplexage, contenu intact ; selon le format (TrueHD, AAC, DTS) et l'outil qui a fabriqué l'original, 0 à 2 ms d'écart, sans dérive au fil du film. Le contenu et l'ordre des paquets restent identiques.
+- **Correctif** (`app/correction.py`) : tolérance du son et des sous-titres portée à 5 ms (1/8 d'image à 24 i/s, imperceptible) ; image toujours exacte. Un refus d'horodatage donne désormais l'écart **le plus grand** de la piste (« piste 1 (son) : décalée jusqu'à 9 ms (paquet 300), tolérance 5 ms »), pas seulement le premier paquet fautif.
+- **Rattrapage unique** (`Base.rattrapage_0_5_2`, clé `rattrapage_0_5_2`) : les films refusés par la 0.5.1 pour un son ou des sous-titres décalés de 5 ms au plus, et ceux arrêtés en pleine correction (*Top Gun Maverick*), redeviennent « à corriger ». `_rattraper` commun aux deux rattrapages.
+- Tests : son décalé jusqu'à 5 ms accepté, décalé de 9 ms refusé avec l'écart le plus grand, `test_rattrapage_0_5_2` (vrais messages). **Jamais essayé sur la vraie installation.**
+
 ## 0.5.1 — 13 décembre 2026 (correctif : faux « Contrôle rouge » sur les vrais films)
 - **Panne** : sur l'installation, chaque correction finissait en « Contrôle rouge : les images ou le son diffèrent de l'original » (Despicable Me 4, Star Trek VI, The Batman, The Mandalorian and Grogu…), après 35 à 75 min de travail ; rien n'était remplacé.
 - **Cause** : le contrôle comparait les deux framemd5 ligne à ligne, toutes pistes mêlées. Au remultiplexage, mkvmerge recalcule les horodatages des pistes TrueHD (paquets de 1/1200 s arrondis à la ms : 1 ms d'écart sur un paquet sur six, contenu identique), ce qui change aussi l'entrelacement des pistes. Les films de test n'avaient que de l'AAC : jamais vu avant l'installation.

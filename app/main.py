@@ -94,6 +94,7 @@ async def cycle(app: FastAPI):
     for message in correction.reprendre(base, cfg.films_root):   # correction interrompue : terminée ou annulée
         journal.warning("reprise : %s", message)
     rattrapes = base.rattrapage_0_5_1()            # 0.5.1, une seule fois : faux contrôles rouges remis « à corriger »
+    rattrapes += base.rattrapage_0_5_2()           # 0.5.2, une seule fois : son décalé de 2 à 5 ms, corrections arrêtées
     if rattrapes:
         journal.warning("%d film(s) refusé(s) à tort par le contrôle des empreintes remis « à corriger »", rattrapes)
     moteur = Moteur(base, cfg)
