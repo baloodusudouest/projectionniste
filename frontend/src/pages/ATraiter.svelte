@@ -4,12 +4,13 @@
   import ListeFilms from '$lib/ListeFilms.svelte'
   import LangueTraiter from '$lib/LangueTraiter.svelte'
   import AllerALaTuile from '$lib/services/AllerALaTuile.svelte'   // contrat 4 : « ?tuile=<id> »
+  import ToutAjouter from '$lib/ToutAjouter.svelte'
 
-  let { resume, erreur = '', ondeconnecte } = $props()
+  let { resume, erreur = '', ondeconnecte, relire = () => {} } = $props()
 
   const TUILES = [
-    { etat: 'a_corriger', id: 'a-corriger', nom: 'À corriger', texte: 'La zone utile assombrit une partie de l\'image : bouton « Corriger… » sur chaque film.' },
-    { etat: 'echec_correction', id: 'echec-correction', nom: 'Échecs de correction', texte: 'Rien n\'a été remplacé. Lire la raison, puis « Réarmer les corrections » (Réglages).' },
+    { etat: 'a_corriger', id: 'a-corriger', nom: 'À corriger', texte: 'La zone utile assombrit une partie de l\'image : « Corriger… » sur chaque film, ou « Tout ajouter à la file ».' },
+    { etat: 'echec_correction', id: 'echec-correction', nom: 'Échecs de correction', texte: 'Rien n\'a été remplacé : lire la raison. La file a continué avec les films suivants.' },
     { etat: 'a_verifier', id: 'a-verifier', nom: 'À vérifier', texte: 'Profil 8 autre que 8.1, mesure des bandes impossible, ou avertissement au remultiplexage : à regarder à l\'image.' },
     { etat: 'echec', id: 'echec-analyse', nom: "Échecs d'analyse", texte: 'Un outil n\'a pas pu lire le film. « Relancer le parcours » (Réglages) les remet en file.' },
   ]
@@ -56,6 +57,9 @@
 
   <section class="mt-6" aria-label="Liste : {choisie.nom}">
     <h2 class="mb-3 text-lg font-semibold">{choisie.nom}</h2>
+    {#if ouvert === 'a_corriger' && !resume.corrections?.refus?.length}
+      <div class="mb-3"><ToutAjouter n={resume.corrections?.file?.hors_file ?? 0} {relire} {ondeconnecte} /></div>
+    {/if}
     {#key ouvert}
       <ListeFilms etat={ouvert} vide="Rien à traiter ici." {ondeconnecte} />
     {/key}

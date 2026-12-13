@@ -88,6 +88,15 @@ CREATE TABLE IF NOT EXISTS equipes_exclues (
     equipe TEXT PRIMARY KEY COLLATE NOCASE,
     le     TEXT NOT NULL
 );
+-- 0.5.0 : file de corrections. Un film n'y est qu'une fois ; passé un par un, dans l'ordre. origine : main | auto.
+-- signature (taille-mtime) prise à l'ajout : un film qui a changé depuis est retiré, jamais corrigé.
+CREATE TABLE IF NOT EXISTS file_corrections (
+    film_id   INTEGER PRIMARY KEY,
+    ordre     INTEGER NOT NULL,
+    ajoute_le TEXT NOT NULL,
+    origine   TEXT NOT NULL,
+    signature TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     cle    TEXT PRIMARY KEY,
     valeur TEXT NOT NULL
@@ -98,6 +107,9 @@ CREATE TABLE IF NOT EXISTS meta (
 # « non pris en charge » d'un codec autre que HEVC : ce sont les films sans DV mal classés par la 0.1.x.
 REQUETE_REMISE_REGLES = ("UPDATE films SET etat = 'en_attente', raisons = '[]' WHERE etat IN ('a_corriger', 'a_verifier', 'echec') "
                          "OR (etat = 'non_pris_en_charge' AND COALESCE(codec, '') <> 'hevc')")
+
+PREFIXE_SORTIE = "Sorti de la file de corrections :"
+ORIGINES_FILE = ("main", "auto")
 
 CHAMPS_RESULTAT = ("largeur", "hauteur", "codec", "profil", "compat", "images", "plages_l5", "etat", "raisons", "duree_s")
 
@@ -274,8 +286,76 @@ class Base:
             return c.execute("UPDATE films SET vu_projecteur = ? WHERE id = ? AND etat = 'corrige'",
                              (maintenant(), film_id)).rowcount == 1
 
+    def noter_sortie_file(self, film_id: int, texte: str) -> None:
+        """Un film « à corriger » sorti de la file sans correction (place insuffisante, film changé…) : la raison est
+        mise en tête de ses raisons (une seule ligne de ce genre à la fois), il reste « à corriger »."""
+        with self.transaction() as c:
+            ligne = c.execute("SELECT raisons FROM films WHERE id = ? AND etat = 'a_corriger'", (int(film_id),)).fetchone()
+            if ligne is None:
+                return
+            try:
+                raisons = [r for r in json.loads(ligne["raisons"] or "[]") if not str(r).startswith(PREFIXE_SORTIE)]
+            except ValueError:
+                raisons = []
+            c.execute("UPDATE films SET raisons = ? WHERE id = ?",
+                      (json.dumps([f"{PREFIXE_SORTIE} {texte}", *raisons], ensure_ascii=False), int(film_id)))
+
     def nombre_vus_projecteur(self) -> int:
         return int(self._lire("SELECT COUNT(*) AS n FROM films WHERE etat = 'corrige' AND vu_projecteur IS NOT NULL")[0]["n"])
+
+    # ---------------------------------------------------------------- file de corrections (0.5.0)
+
+    def file_ajouter(self, film: sqlite3.Row, origine: str, en_tete: bool = False) -> int | None:
+        """Ajoute un film à la file (à la fin, ou en tête pour un film qui doit attendre son tour à nouveau).
+        Rend sa position (1 = le prochain), ou None s'il y est déjà avec la même signature. Une entrée restée avec
+        une ancienne signature (film changé puis retrouvé) est remplacée par l'ajout neuf, à la fin."""
+        if origine not in ORIGINES_FILE:
+            raise ValueError("origine inconnue")
+        signature = f"{film['taille']}-{film['mtime_ns']}"
+        with self.transaction() as c:
+            deja = c.execute("SELECT signature FROM file_corrections WHERE film_id = ?", (film["id"],)).fetchone()
+            if deja is not None:
+                if deja["signature"] == signature:
+                    return None
+                c.execute("DELETE FROM file_corrections WHERE film_id = ?", (film["id"],))
+            bornes = c.execute("SELECT MIN(ordre) AS mini, MAX(ordre) AS maxi FROM file_corrections").fetchone()
+            if en_tete:
+                ordre = (bornes["mini"] if bornes["mini"] is not None else 1) - 1
+            else:
+                ordre = (bornes["maxi"] if bornes["maxi"] is not None else 0) + 1
+            c.execute("INSERT INTO file_corrections (film_id, ordre, ajoute_le, origine, signature) VALUES (?, ?, ?, ?, ?)",
+                      (film["id"], ordre, maintenant(), origine, signature))
+            return int(c.execute("SELECT COUNT(*) AS n FROM file_corrections WHERE ordre <= ?", (ordre,)).fetchone()["n"])
+
+    def file_retirer(self, film_id: int) -> bool:
+        with self.transaction() as c:
+            return c.execute("DELETE FROM file_corrections WHERE film_id = ?", (int(film_id),)).rowcount == 1
+
+    def file_tete(self) -> sqlite3.Row | None:
+        """Le prochain de la file (même si son film a disparu de la liste : le travailleur le retire alors)."""
+        lignes = self._lire("SELECT * FROM file_corrections ORDER BY ordre LIMIT 1")
+        return lignes[0] if lignes else None
+
+    def file_entree(self, film_id: int) -> sqlite3.Row | None:
+        lignes = self._lire("SELECT * FROM file_corrections WHERE film_id = ?", (int(film_id),))
+        return lignes[0] if lignes else None
+
+    def file(self) -> list[sqlite3.Row]:
+        """La file dans l'ordre, avec le titre et l'état de chaque film."""
+        return self._lire("SELECT q.film_id, q.ordre, q.ajoute_le, q.origine, q.signature, f.titre, f.etat, f.taille "
+                          "FROM file_corrections q LEFT JOIN films f ON f.id = q.film_id ORDER BY q.ordre")
+
+    def file_taille(self) -> int:
+        return int(self._lire("SELECT COUNT(*) AS n FROM file_corrections")[0]["n"])
+
+    def file_positions(self) -> dict[int, int]:
+        """film_id -> position (1 = le prochain)."""
+        return {r["film_id"]: i for i, r in enumerate(self._lire("SELECT film_id FROM file_corrections ORDER BY ordre"), 1)}
+
+    def a_corriger_hors_file(self) -> list[sqlite3.Row]:
+        """Films « à corriger » pas encore dans la file, dans l'ordre de la liste (titre)."""
+        return self._lire("SELECT * FROM films WHERE etat = 'a_corriger' AND id NOT IN (SELECT film_id FROM file_corrections) "
+                          "ORDER BY titre COLLATE NOCASE, chemin")
 
     # ---------------------------------------------------------------- lecture (API)
 

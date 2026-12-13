@@ -1,11 +1,12 @@
 <script>
   // « Salle » : l'écran d'ouverture. Le geste répété est de regarder où en est le stock : compteurs par état en tuiles
-  // (une tuile filtre la liste), film en cours d'analyse, corrections (en cours, estimation, vus au projecteur),
-  // puis la liste filtrable (à traiter d'abord avec « Tous les états »).
+  // (une tuile filtre la liste), film en cours d'analyse, corrections (en cours, file d'attente 0.5.0, estimation,
+  // vus au projecteur), puis la liste filtrable (à traiter d'abord avec « Tous les états »).
   import { dureeMinutes, nombre, pluriel } from '$lib/format.js'
   import ListeFilms from '$lib/ListeFilms.svelte'
+  import FileCorrections from '$lib/FileCorrections.svelte'
 
-  let { resume, erreur = '', ondeconnecte } = $props()
+  let { resume, erreur = '', ondeconnecte, relire = () => {} } = $props()
 
   // Les états qui comptent, dans l'ordre de ce qu'on veut voir d'abord
   const TUILES = [
@@ -88,22 +89,23 @@
       <h2 class="etiquette">Corrections</h2>
       {#if corrections?.en_cours}
         <p class="break-words text-lg font-medium">{corrections.en_cours.titre}</p>
-        <p class="text-sm text-muted-foreground">En cours : {corrections.en_cours.etape}. L'analyse attend la fin de la correction.</p>
+        <p class="text-sm text-muted-foreground">En cours : {corrections.en_cours.etape}. L'analyse attend la fin des corrections.</p>
       {:else if estimation && estimation.a_corriger > 0}
         <p class="text-lg font-medium">
           {nombre(estimation.a_corriger)} {pluriel(estimation.a_corriger, 'film', 'films')} à corriger, {nombre(estimation.go)} Go
         </p>
         <p class="text-sm text-muted-foreground">
-          Environ {dureeMinutes(estimation.minutes)} de travail en tout, à 45 min pour 13 Go, un film à la fois : bouton « Corriger… » sur chaque film.
+          Environ {dureeMinutes(estimation.minutes)} de travail en tout, à 45 min pour 13 Go, un film à la fois : « Corriger… » sur chaque film, ou tout dans la file.
         </p>
       {:else}
         <p class="text-lg font-medium">Rien à corriger</p>
       {/if}
       {#if corrections}
+        <FileCorrections {corrections} {relire} {ondeconnecte} />
         <p class="text-sm text-muted-foreground">
           Vus au projecteur : {nombre(corrections.vus_projecteur)} / {corrections.objectif_vus} (condition du passage en continu).
         </p>
-        {#if !corrections.en_cours && corrections.refus?.length}
+        {#if !corrections.en_cours && corrections.refus?.length && !corrections.file?.pause}
           <p class="text-sm text-attention">{corrections.refus[0]}</p>
         {/if}
       {/if}

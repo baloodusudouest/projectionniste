@@ -265,8 +265,8 @@ def test_reglages_versions_lecture_seule_parcours_et_restauration(navigateur, ad
     from app import main
     with main.ETAT["base"].transaction() as c:
         c.execute("UPDATE films SET etat = 'echec' WHERE titre = 'Film illisible (2030)'")
-    # 0.1.1 (audit du 12/12/2026) : aucun réglage d'usage, donc pas de bloc « Restaurer » vide
-    assert page.get_by_role("region", name="Restaurer les réglages").count() == 0
+    # 0.5.0 : premier réglage d'usage (correction automatique), le bloc « Restaurer » apparaît
+    page.get_by_role("region", name="Restaurer les réglages").wait_for()
     sans_debordement(page)
     assert erreurs == []
     page.close()
@@ -339,5 +339,72 @@ def test_a_traiter_ouvert_sur_une_tuile_par_l_anneau(navigateur, adresse, taille
     assert page.locator("#" + tuile).get_attribute("aria-pressed") == "true"
     assert etat in page.locator("#" + tuile).inner_text()
     sans_debordement(page)
+    assert erreurs == []
+    page.close()
+
+
+@pytest.mark.parametrize("taille", TAILLES)
+def test_file_de_corrections_visible_retirer_et_ajouter(navigateur, adresse, taille):
+    """0.5.0 : la file sous les corrections (titre, « auto », Retirer), pause et sa raison ; « Ajouter à la file » sur la
+    fiche quand la file n'est pas vide. La démonstration est en lecture seule : la file est en pause."""
+    from app import main
+    base = main.ETAT["base"]
+    variable = base._lire("SELECT * FROM films WHERE titre = 'Film à format variable (2030)'")[0]
+    base.file_ajouter(variable, "auto")
+    try:
+        page, erreurs = ouvrir(navigateur, adresse, taille)
+        corrections = page.get_by_role("region", name="Corrections")
+        corrections.get_by_text("File en pause : Lecture seule", exact=False).wait_for()
+        file = corrections.get_by_role("list", name="File de corrections")
+        file.get_by_text("Film à format variable (2030)").wait_for()
+        assert "auto" in file.inner_text() and "1." in file.inner_text()
+        retirer = file.get_by_role("button", name="Retirer Film à format variable (2030) de la file")
+        assert retirer.bounding_box()["height"] >= 44
+        sans_debordement(page)
+        # la fiche : film en file (position, Retirer), autre film « Ajouter à la file » (refusé : lecture seule)
+        page.get_by_role("group", name="Films par état").get_by_role("button", name="À corriger : 2").click()
+        liste = page.get_by_role("list", name="Films")
+        dans_file = liste.locator("li", has=page.get_by_text("Film à format variable (2030)", exact=True))
+        dans_file.get_by_text("En file, position 1.").wait_for()
+        dans_file.get_by_role("button", name="Retirer de la file").wait_for()
+        autre = liste.locator("li", has=page.get_by_text("Film recadré (2030)", exact=True))
+        autre.get_by_role("button", name="Ajouter à la file").click()
+        autre.get_by_text("Lecture seule", exact=False).wait_for()
+        sans_debordement(page)
+        retirer.click()
+        corrections.get_by_text("« Film à format variable (2030) » retiré de la file.").wait_for()
+        file.wait_for(state="detached")
+        assert corrections.get_by_text("File en pause", exact=False).count() == 0
+        sans_debordement(page)
+        assert erreurs == []
+        page.close()
+    finally:
+        base.file_retirer(variable["id"])
+
+
+@pytest.mark.parametrize("taille", TAILLES)
+def test_reglages_interrupteur_correction_automatique(navigateur, adresse, taille):
+    page, erreurs = ouvrir(navigateur, adresse, taille, "reglages")
+    bloc = page.get_by_role("region", name="Réglages", exact=True)
+    interrupteur = bloc.get_by_role("switch", name="Corriger automatiquement les films trouvés")
+    interrupteur.wait_for()
+    assert interrupteur.get_attribute("aria-checked") == "false"            # éteint par défaut
+    assert interrupteur.bounding_box()["height"] >= 44
+    enregistrer = bloc.get_by_role("button", name="Enregistrer")
+    assert enregistrer.is_disabled()                                        # rien n'a changé
+    interrupteur.click()
+    assert interrupteur.get_attribute("aria-checked") == "true"
+    enregistrer.click()
+    bloc.get_by_text("Réglages enregistrés.").wait_for()
+    from app import main
+    assert main.ETAT["reglages"].get("corriger_auto") is True
+    sans_debordement(page)
+    interrupteur.click()                                                    # serveur partagé : on remet l'état d'avant
+    enregistrer.click()
+    for _ in range(100):
+        if main.ETAT["reglages"].get("corriger_auto") is False:
+            break
+        time.sleep(0.05)
+    assert main.ETAT["reglages"].get("corriger_auto") is False
     assert erreurs == []
     page.close()

@@ -8,7 +8,9 @@ Routes : /health (publique), /api/session, /api/connexion, /api/deconnexion,
 POST /api/parcours, /api/reglages et /api/restaurer, /externe/sauvegarde (jeton commun, pour l'Anneau),
 0.3.0 : POST /externe/radarr (webhook « Connect » de Radarr, mot de passe propre), /api/langue, /api/langue/stock,
 /api/langue/controles, POST /api/langue/equipes/exclure,
-/api/maison/services et /api/maison/services/{id}/verifier (contrat 3), puis l'interface.
+/api/maison/services et /api/maison/services/{id}/verifier (contrat 3),
+0.5.0 : file de corrections (POST /api/films/{id}/corriger ajoute à la file, POST /api/file/tout,
+POST /api/file/{id}/retirer ; état dans /api/resume), réglage « corriger_auto », puis l'interface.
 """
 from __future__ import annotations
 
@@ -53,13 +55,14 @@ MINUTES_POUR_13_GO = 45
 OCTETS_PAR_GO = 1024 ** 3
 
 # ---------------------------------------------------------------- réglages d'usage (contrat 2)
-# Palier 1 : aucun réglage d'usage (le parcours et les règles sont fixes). Les routes, la sauvegarde nocturne par
-# l'Anneau et « Restaurer » restent là, comme dans le socle, pour que le premier réglage ajouté s'y branche tout seul.
-REGLAGES_DEFAUTS: dict = {}
+# 0.5.0 : premier réglage d'usage. « corriger_auto » : chaque film qui devient « à corriger » à la fin de son analyse
+# est ajouté à la file de corrections. Éteint par défaut ; aucune variable de stack (il se change dans Réglages) ;
+# sauvegardé chaque nuit par l'Anneau comme tout réglage d'usage.
+REGLAGES_DEFAUTS: dict = {"corriger_auto": False}
 REGLAGES_VARIABLES: dict = {}
 EXCLUS_SAUVEGARDE: tuple[str, ...] = ()
 JOUR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-TACHE_CORRECTION = "correction"
+TACHE_CORRECTION = correction.TACHE_CORRECTION
 
 
 def _fichier_generation(cfg: Config) -> Path:
@@ -92,8 +95,15 @@ async def cycle(app: FastAPI):
         journal.warning("reprise : %s", message)
     moteur = Moteur(base, cfg)
     plex = ETAT.get("plex") or Plex(cfg.plex_url, cfg.plex_jeton)       # les tests y mettent un faux Plex
-    atelier = correction.Atelier(base, cfg, plex, moteur.verrou_lourd)
-    moteur.en_pause = lambda: atelier.en_cours is not None
+    atelier = correction.Atelier(base, cfg, plex, moteur.verrou_lourd,
+                                 auto=lambda: bool(ETAT["reglages"].get("corriger_auto")) if "reglages" in ETAT else False)
+    moteur.en_pause = atelier.file_active                 # l'analyse attend pendant une correction et tant que la file avance
+    moteur.apres_analyse = lambda film_id, etat: atelier.ajout_auto(film_id)    # 0.5.0 : file automatique (réglage)
+
+    def apres_tour() -> None:                             # tâche de fond : hors du middleware qui oublie « À traiter »
+        A_TRAITER.oublier()
+        moteur.reveiller()
+    atelier.apres = apres_tour
     radarr = ETAT.get("radarr") or Radarr(cfg.radarr_url, cfg.radarr_jeton)            # les tests y mettent un faux
     bazarr = ETAT.get("bazarr") or Bazarr(cfg.bazarr_url, cfg.bazarr_jeton)
     controleur = vfq.Controleur(base, cfg, radarr, bazarr, dormir=ETAT.get("dormir") or time.sleep)
@@ -118,9 +128,11 @@ async def cycle(app: FastAPI):
                   asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, HEURE_COPIE)),
                   asyncio.create_task(controleur.boucle()), asyncio.create_task(controleur.boucle_stock())]
     ETAT["taches"] = taches
+    atelier.brancher(asyncio.get_running_loop(), demarrer=cfg.taches_de_fond)   # file non vide au démarrage : reprise
     try:
         yield
     finally:
+        await atelier.arreter()
         for t in taches:
             t.cancel()
         await asyncio.gather(*taches, return_exceptions=True)
@@ -314,7 +326,7 @@ def deconnexion():
 
 # ================================================================ films
 
-def _film(ligne) -> dict:
+def _film(ligne, positions: dict | None = None) -> dict:
     """Une ligne de la base, telle que l'écran la montre : plages L5 lisibles « haut/bas » et raisons."""
     try:
         l5 = json.loads(ligne["plages_l5"]) if ligne["plages_l5"] else None
@@ -337,13 +349,16 @@ def _film(ligne) -> dict:
             "profil": profil_libelle, "images": ligne["images"], "plages": plages,
             "etat": ligne["etat"], "etat_libelle": regles.ETATS.get(ligne["etat"], ligne["etat"]),
             "raisons": raisons, "duree_s": ligne["duree_s"], "analyse_le": ligne["analyse_le"],
-            "signature": f"{ligne['taille']}-{ligne['mtime_ns']}", "vu_projecteur": ligne["vu_projecteur"]}
+            "signature": f"{ligne['taille']}-{ligne['mtime_ns']}", "vu_projecteur": ligne["vu_projecteur"],
+            "file_position": (positions or {}).get(ligne["id"])}
 
 
 @app.get("/api/films")
 def lister_films(etat: str = "", q: str = "", limite: int = 200, decalage: int = 0):
     lignes, total = ETAT["base"].films(etat=etat, recherche=q, limite=limite, decalage=decalage)
-    return {"total": total, "films": [_film(r) for r in lignes]}
+    positions = ETAT["base"].file_positions()
+    # « occupe » : une correction tourne ou la file n'est pas vide → le bouton du film dit « Ajouter à la file »
+    return {"total": total, "films": [_film(r, positions) for r in lignes], "occupe": ETAT["atelier"].occupe()}
 
 
 @app.get("/api/resume")
@@ -367,7 +382,8 @@ def resume():
         "outils": ETAT["versions"],
         "corrections": {"vus_projecteur": base.nombre_vus_projecteur(), "objectif_vus": 10,
                         "bloquees": ETAT["atelier"].bloque(), "en_cours": ETAT["atelier"].en_cours,
-                        "refus": ETAT["atelier"].refus_generaux() if not ETAT["atelier"].en_cours else []},
+                        "refus": ETAT["atelier"].refus_generaux() if not ETAT["atelier"].en_cours else [],
+                        "file": ETAT["atelier"].etat_file()},
         "dossier_lisible": _racine_lisible(ETAT["cfg"]),
         "langue": _resume_langue(),
         "dernier_parcours": moteur.dernier_parcours,
@@ -417,10 +433,12 @@ def voir_correction(film_id: int):
     if film is None:
         raise HTTPException(404, "Film inconnu.")
     cfg = ETAT["cfg"]
-    refus = ETAT["atelier"].refus(film)
+    atelier: correction.Atelier = ETAT["atelier"]
+    refus = atelier.refus(film)
     libre = correction.place_libre(cfg.films_root) if cfg.films_root and _racine_lisible(cfg) else None
     return {"refus": refus, "possible": not refus, "taille": film["taille"], "minutes": _minutes(film["taille"]),
-            "libre": libre, "signature": f"{film['taille']}-{film['mtime_ns']}"}
+            "libre": libre, "signature": f"{film['taille']}-{film['mtime_ns']}", "occupe": atelier.occupe(),
+            "position": ETAT["base"].file_positions().get(film["id"])}
 
 
 @app.post("/api/films/{film_id}/corriger")
@@ -442,19 +460,50 @@ async def lancer_correction(film_id: int, request: Request):
     refus = await asyncio.to_thread(atelier.refus, film)
     if refus:
         raise HTTPException(409, " ".join(refus))
-    cid = atelier.preparer(film)
+    # 0.5.0 : la demande passe toujours par la file ; si rien ne tourne, le travailleur la prend tout de suite.
+    occupe = atelier.occupe()
+    position = atelier.ajouter(film, "main")
+    if position is None:
+        raise HTTPException(409, "Ce film est déjà dans la file.")
+    return {"ok": True, "en_file": occupe, "position": position, "minutes": _minutes(film["taille"]),
+            "message": f"En file, position {position}." if occupe else "Correction lancée."}
 
-    async def tache():
-        try:
-            async with maison.TACHES.tour_async(TACHE_CORRECTION):
-                await asyncio.to_thread(atelier.executer, film, cid)
-        except Exception as exc:                      # noqa: BLE001 — déjà noté par l'atelier
-            journal.warning("correction en erreur (%s)", maison.message_erreur(exc))
-        finally:
-            ETAT["moteur"].reveiller()                # l'analyse reprend
 
-    ETAT.setdefault("corrections_en_vol", set()).add(asyncio.create_task(tache()))
-    return {"ok": True, "correction": cid, "minutes": _minutes(film["taille"])}
+async def _corps_json(request: Request) -> dict:
+    _meme_origine(request)
+    try:
+        corps = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON illisible.") from None
+    if not isinstance(corps, dict):
+        raise HTTPException(400, "Objet JSON attendu.")
+    return corps
+
+
+@app.post("/api/file/tout")
+async def tout_ajouter(request: Request):
+    """« Tout ajouter à la file » : chaque film « à corriger » pas encore dans la file, dans l'ordre de la liste.
+    Les échecs de correction n'y sont pas (ils ne sont pas « à corriger »)."""
+    await _corps_json(request)
+    atelier: correction.Atelier = ETAT["atelier"]
+    refus = await asyncio.to_thread(atelier.refus_generaux)
+    if refus:
+        raise HTTPException(409, " ".join(refus))
+    ajoutes = 0
+    for film in ETAT["base"].a_corriger_hors_file():
+        if ETAT["base"].file_ajouter(film, "main") is not None:
+            ajoutes += 1
+    atelier.signaler()
+    return {"ok": True, "ajoutes": ajoutes, "file": ETAT["base"].file_taille()}
+
+
+@app.post("/api/file/{film_id}/retirer")
+async def retirer_de_la_file(film_id: int, request: Request):
+    """Retire un film de la file (jamais celui en cours de correction : il n'y est plus)."""
+    await _corps_json(request)
+    if not ETAT["atelier"].retirer(film_id):
+        raise HTTPException(404, "Ce film n'est pas dans la file.")
+    return {"ok": True, "file": ETAT["base"].file_taille()}
 
 
 @app.post("/api/films/{film_id}/vu")

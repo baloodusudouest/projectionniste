@@ -14,6 +14,7 @@
   const PLAGES_MAX = 6
   let films = $state([])
   let total = $state(0)
+  let occupe = $state(false)            // 0.5.0 : une correction tourne ou la file n'est pas vide
   let limite = $state(PAS)
   let erreur = $state('')
   let charge = $state(false)
@@ -26,6 +27,7 @@
       if (numero !== demande) return
       films = r.films
       total = r.total
+      occupe = !!r.occupe
       erreur = ''
       charge = true
     } catch (err) {
@@ -85,7 +87,7 @@
         {#each f.raisons as r}
           <p class="min-w-0 break-words text-sm text-muted-foreground">{r}</p>
         {/each}
-        <CorrectionFilm film={f} onchange={lire} {ondeconnecte} />
+        <CorrectionFilm film={f} {occupe} onchange={lire} {ondeconnecte} />
       </li>
     {/each}
   </ul>

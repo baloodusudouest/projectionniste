@@ -18,6 +18,7 @@ annule une correction interrompue, puis purge le dossier de travail.
 """
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import logging
@@ -25,6 +26,7 @@ import os
 import shutil
 import stat
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -458,36 +460,58 @@ def reprendre(base, films_root: Path | None) -> list[str]:
     return messages
 
 
-# ================================================================ l'atelier : une correction à la fois
+# ================================================================ l'atelier : une correction à la fois, une file
+
+TACHE_CORRECTION = "correction"
+PERIODE_FILE_S = 60                 # file en pause : la cause est revérifiée chaque minute (ou dès un geste)
+MESSAGE_LECTURE = "Le film est en cours de lecture dans Plex"
+
 
 class Atelier:
-    """Orchestre les corrections : refus, une seule à la fois, pause de l'analyse (verrou partagé avec le moteur),
-    blocage après un échec jusqu'au réarmement (« arrêt au premier échec » du dossier § 7)."""
+    """Orchestre les corrections (0.5.0 : file d'attente, dossier § H) : une seule à la fois, pause de l'analyse
+    (verrou partagé avec le moteur), file passée dans l'ordre par un travailleur de fond.
 
-    def __init__(self, base, cfg, plex, verrou_lourd):
+    - un échec propre à un film le laisse « échec de correction » et la file continue (plus de blocage global) ;
+    - un refus GÉNÉRAL (lecture seule, corbeille, Plex non réglé ou muet) met la file en pause, rien n'en sort ;
+      la cause est revérifiée chaque minute ;
+    - une lecture Plex du film suivant : la file attend, sans le retirer ;
+    - place insuffisante pour CE film : il sort de la file avec la raison, reste « à corriger » ;
+    - un film dont la signature a changé depuis son ajout sort de la file, jamais corrigé.
+    Le palier 2 de chaque correction (`corriger`) est inchangé."""
+
+    def __init__(self, base, cfg, plex, verrou_lourd, auto=lambda: False):
         self.base = base
         self.cfg = cfg
         self.plex = plex
         self.verrou_lourd = verrou_lourd          # threading.Lock partagé avec l'analyse : un seul travail lourd
+        self.auto = auto                          # réglage « Corriger automatiquement les films trouvés »
         self.en_cours: dict | None = None         # {film_id, titre, etape, depuis, cid}
+        self.pause: str | None = None             # raison de la pause de la file (None : elle avance)
+        self.sortis: deque = deque(maxlen=5)      # derniers films sortis de la file sans correction (titre, raison, le)
+        self.periode_s = PERIODE_FILE_S
+        self.apres = lambda: None                 # après chaque film fini, sauté ou retiré : « À traiter », analyse
+        self._boucle: asyncio.AbstractEventLoop | None = None
+        self._reveil: asyncio.Event | None = None
+        self._travailleur: asyncio.Task | None = None
+        self._arrete = False
 
     # ---------------------------------------------------------------- état et refus
 
     def bloque(self) -> bool:
+        """Ancien blocage (0.2.0 à 0.4.0) après un échec. Plus posé depuis la 0.5.0 ; respecté s'il reste en base."""
         return self.base.meta("corrections_bloquees") == "oui"
 
     def rearmer(self) -> None:
         self.base.ecrire_meta("corrections_bloquees", "non")
+        self.signaler()
 
     def refus_generaux(self) -> list[str]:
-        """Raisons qui empêchent toute correction, quel que soit le film."""
+        """Raisons qui empêchent toute correction, quel que soit le film (elles mettent la file en pause)."""
         r = []
         if self.cfg.lecture_seule:
             r.append("Lecture seule : aucune correction n'est permise.")
         if not self.cfg.films_root:
             r.append("FILMS_ROOT n'est pas réglé.")
-        if self.en_cours:
-            r.append("Une correction est déjà en cours.")
         if self.bloque():
             r.append("Une correction précédente a échoué : la lire, puis « Réarmer les corrections » dans Réglages.")
         if not self.plex.regle:
@@ -496,14 +520,29 @@ class Atelier:
             r.append("La corbeille #recycle du dossier des films est absente ou fermée en écriture (corbeille DSM à activer).")
         return r
 
+    def occupe(self) -> bool:
+        """Une correction tourne ou la file n'est pas vide : un ajout prend sa place dans la file."""
+        return self.en_cours is not None or self.base.file_taille() > 0
+
+    def file_active(self) -> bool:
+        """Vrai pendant une correction, ou tant que la file avance (pas en pause) : l'analyse attend."""
+        if self.en_cours is not None:
+            return True
+        return (self._travailleur is not None and not self._travailleur.done() and self.pause is None
+                and self.base.file_taille() > 0)
+
     def refus(self, film) -> list[str]:
-        """Raisons de refuser la correction de ce film (vide : le bouton est actif). Plex est interrogé ici."""
+        """Raisons de refuser la demande pour ce film (vide : le bouton est actif). Quand rien ne tourne, place et
+        lecture Plex sont vérifiées tout de suite ; sinon elles le seront à son tour dans la file."""
         if film is None:
             return ["Film inconnu."]
         r = self.refus_generaux()
         if film["etat"] != "a_corriger":
             r.append("Seul un film « à corriger » peut être corrigé.")
-        if r:
+        entree = self.base.file_entree(film["id"])
+        if entree is not None and entree["signature"] == f"{film['taille']}-{film['mtime_ns']}":
+            r.append("Ce film est déjà dans la file.")
+        if r or self.occupe():
             return r
         assez, libre, besoin = place_suffisante(self.cfg.films_root, int(film["taille"]))
         if not assez:
@@ -515,25 +554,214 @@ class Atelier:
             r.append(f"Plex ne répond pas : {maison.message_erreur(exc)}")
         return r
 
-    # ---------------------------------------------------------------- lancement
+    # ---------------------------------------------------------------- file
+
+    def ajouter(self, film, origine: str = "main") -> int | None:
+        """Met le film dans la file et réveille le travailleur. Rend sa position (None : il y était déjà)."""
+        position = self.base.file_ajouter(film, origine)
+        self.signaler()
+        return position
+
+    def ajout_auto(self, film_id: int) -> int | None:
+        """Appelé à la fin de l'analyse d'un film devenu « à corriger » (fil de l'analyse) : ajouté à la file si le
+        réglage « Corriger automatiquement » est allumé."""
+        try:
+            if not self.auto():
+                return None
+        except Exception:                        # noqa: BLE001 — réglages illisibles : rien d'automatique
+            return None
+        film = self.base.film(film_id)
+        if film is None or film["etat"] != "a_corriger":
+            return None
+        return self.ajouter(film, "auto")
+
+    def retirer(self, film_id: int) -> bool:
+        ok = self.base.file_retirer(film_id)
+        self.signaler()
+        return ok
+
+    def etat_file(self) -> dict:
+        """Pour /api/resume : la file dans l'ordre, la pause et sa raison, le réglage automatique."""
+        films = [{"film_id": r["film_id"], "titre": r["titre"] or "Film retiré de la liste", "origine": r["origine"],
+                  "position": i, "ajoute_le": r["ajoute_le"]} for i, r in enumerate(self.base.file(), 1)]
+        pause = self.pause
+        if pause is None and films and self.en_cours is None:
+            generaux = self.refus_generaux()       # travailleur pas encore passé (démarrage, tâches coupées)
+            pause = generaux[0] if generaux else None
+        try:
+            auto = bool(self.auto())
+        except Exception:                          # noqa: BLE001
+            auto = False
+        return {"films": films, "pause": pause if films else None, "auto": auto,
+                "hors_file": len(self.base.a_corriger_hors_file()), "sortis": list(self.sortis)}
+
+    def _sortir(self, tete, film, raison: str, noter: bool) -> None:
+        """Retire la tête de la file sans la corriger ; la raison va dans « sortis » (et sur le film si `noter`)."""
+        self.base.file_retirer(tete["film_id"])
+        if noter and film is not None:
+            self.base.noter_sortie_file(film["id"], raison)
+        titre = film["titre"] if film is not None else "Film retiré de la liste"
+        self.sortis.appendleft({"titre": titre, "raison": raison,
+                                "le": datetime.now().astimezone().isoformat(timespec="seconds")})
+        journal.warning("file de corrections : film %s sorti (%s)", tete["film_id"], raison)
+
+    @staticmethod
+    def _meme_fichier(film) -> bool:
+        try:
+            st = os.stat(film["chemin"])
+        except OSError:
+            return False
+        return st.st_size == film["taille"] and st.st_mtime_ns == film["mtime_ns"]
+
+    def prochain(self):
+        """Un tour du travailleur, sans rien d'écrit dans les films. Rend (action, film, tête) ; action :
+        « vide », « pause » (refus général ou lecture Plex : rien ne sort), « sorti » (film sauté ou retiré),
+        « corriger » (le film est prêt : place et lecture vérifiées)."""
+        tete = self.base.file_tete()
+        if tete is None:
+            self.pause = None
+            return "vide", None, None
+        generaux = self.refus_generaux()
+        if generaux:
+            self.pause = generaux[0]
+            return "pause", None, tete
+        film = self.base.film(tete["film_id"])
+        if film is None:
+            self._sortir(tete, None, "le film n'est plus dans la liste (fichier retiré ?).", noter=False)
+            return "sorti", None, tete
+        if f"{film['taille']}-{film['mtime_ns']}" != tete["signature"] or not self._meme_fichier(film):
+            self._sortir(tete, film, "le film a changé depuis son ajout : jamais corrigé, relancer le parcours.", noter=True)
+            return "sorti", film, tete
+        if film["etat"] != "a_corriger":
+            self._sortir(tete, film, "le film n'est plus « à corriger ».", noter=False)
+            return "sorti", film, tete
+        try:
+            lecture = self.plex.en_lecture(film["chemin"])
+        except Exception as exc:                   # noqa: BLE001 — Plex muet : on ne sait pas, on attend
+            self.pause = f"Plex ne répond pas : {maison.message_erreur(exc)}"
+            return "pause", film, tete
+        if lecture:
+            self.pause = f"« {film['titre']} » est en cours de lecture dans Plex : la file attend la fin."
+            return "pause", film, tete
+        assez, libre, besoin = place_suffisante(self.cfg.films_root, int(film["taille"]))
+        if not assez:
+            self._sortir(tete, film, f"place insuffisante ({libre // 1024 ** 3} Go libres, {besoin // 1024 ** 3} Go "
+                                     "nécessaires) : il reste à corriger.", noter=True)
+            return "sorti", film, tete
+        self.pause = None
+        return "corriger", film, tete
+
+    # ---------------------------------------------------------------- travailleur de fond
+
+    def brancher(self, boucle: asyncio.AbstractEventLoop, demarrer: bool) -> None:
+        """Au démarrage de l'appli : la boucle où vit le travailleur ; `demarrer` le lance si la file n'est pas vide."""
+        self._boucle = boucle
+        self._reveil = asyncio.Event()
+        self._arrete = False
+        if demarrer and self.base.file_taille() > 0:
+            self._assurer()
+
+    def signaler(self) -> None:
+        """Réveille (ou lance) le travailleur ; utilisable depuis un fil (fin d'analyse) comme depuis la boucle."""
+        boucle = self._boucle
+        if boucle is None or self._arrete:
+            return
+        try:
+            courante = asyncio.get_running_loop()
+        except RuntimeError:
+            courante = None
+        if courante is boucle:
+            self._assurer()
+            return
+        try:
+            boucle.call_soon_threadsafe(self._assurer)
+        except RuntimeError:                       # boucle fermée (arrêt de l'appli)
+            pass
+
+    def _assurer(self) -> None:
+        if self._arrete:
+            return
+        if self._travailleur is None or self._travailleur.done():
+            self._travailleur = asyncio.get_running_loop().create_task(self._travailler())
+        elif self._reveil is not None:
+            self._reveil.set()
+
+    async def arreter(self) -> None:
+        self._arrete = True
+        t = self._travailleur
+        if t is not None and not t.done():
+            t.cancel()
+            await asyncio.gather(t, return_exceptions=True)
+
+    def _apres(self) -> None:
+        try:
+            self.apres()
+        except Exception as exc:                   # noqa: BLE001
+            journal.warning("après un tour de file (%s)", maison.message_erreur(exc))
+
+    async def _travailler(self) -> None:
+        while not self._arrete:
+            if self._reveil is not None:
+                self._reveil.clear()
+            try:
+                action, film, tete = await asyncio.to_thread(self.prochain)
+            except Exception as exc:               # noqa: BLE001 — base illisible… : pause, nouvel essai plus tard
+                journal.warning("file de corrections illisible (%s)", maison.message_erreur(exc))
+                self.pause = "Lecture de la file impossible : nouvel essai dans une minute."
+                action, film, tete = "pause", None, None
+            if action == "vide":
+                self._apres()
+                return
+            if action == "pause":
+                self._apres()                      # l'analyse reprend pendant la pause
+                try:
+                    await asyncio.wait_for(self._reveil.wait(), self.periode_s)
+                except TimeoutError:
+                    pass
+                continue
+            if action == "corriger":
+                await self._corriger(film, tete)
+            self._apres()
+
+    async def _corriger(self, film, tete) -> None:
+        if not self.base.file_retirer(film["id"]):  # retiré à la main entre-temps
+            return
+        cid = self.preparer(film)
+        try:
+            async with maison.TACHES.tour_async(TACHE_CORRECTION):
+                res = await asyncio.to_thread(self.executer, film, cid)
+        except Exception as exc:                   # noqa: BLE001 — déjà noté par corriger
+            journal.warning("correction en erreur (%s)", maison.message_erreur(exc))
+            return
+        if not res["ok"] and res["raisons"] and str(res["raisons"][0]).startswith(MESSAGE_LECTURE):
+            # Lecture commencée pendant la correction : rien n'a été remplacé. Le film n'est pas en échec, il
+            # reprend sa place en tête de la file et la file attend la fin de la lecture.
+            try:
+                raisons = json.loads(film["raisons"] or "[]")
+            except ValueError:
+                raisons = []
+            self.base.marquer_film(film["id"], "a_corriger", raisons)
+            frais = self.base.film(film["id"])
+            if frais is not None:
+                self.base.file_ajouter(frais, tete["origine"], en_tete=True)
+
+    # ---------------------------------------------------------------- une correction
 
     def preparer(self, film) -> int:
-        """Réserve l'atelier pour ce film (appelé dans la requête, avant le fil) ; rend le n° de correction."""
+        """Réserve l'atelier pour ce film ; rend le n° de correction."""
         cid = self.base.ouvrir_correction(film)
         self.en_cours = {"film_id": film["id"], "titre": film["titre"], "etape": "en attente de la fin de l'analyse en cours",
                          "depuis": datetime.now().astimezone().isoformat(timespec="seconds"), "cid": cid}
         return cid
 
     def executer(self, film, cid: int) -> dict:
-        """Corps bloquant (dans un fil) : attend la fin de l'analyse en cours, puis corrige."""
+        """Corps bloquant (dans un fil) : attend la fin de l'analyse en cours, puis corrige. Un échec ne bloque plus
+        les corrections suivantes (0.5.0) : le film reste « échec de correction » avec sa raison."""
         try:
             with self.verrou_lourd:
                 def etape(nom: str) -> None:
                     if self.en_cours is not None:
                         self.en_cours["etape"] = nom
-                res = corriger(film, self.cfg.films_root, self.base, self.plex, cid, etape)
-            if not res["ok"]:
-                self.base.ecrire_meta("corrections_bloquees", "oui")
-            return res
+                return corriger(film, self.cfg.films_root, self.base, self.plex, cid, etape)
         finally:
             self.en_cours = None

@@ -2,20 +2,52 @@
   // « Réglages » : ce qui n'est pas un service. Version, versions des outils, mode lecture seule, « Relancer le parcours »,
   // « Restaurer les réglages » (motif commun, docs/format.md § 8 : l'Anneau garde une copie de nuit), déconnexion.
   // 0.2.0 : écriture (lecture seule, réarmement après un échec) et journal des corrections du palier 2.
-  // Aucun réglage d'usage (le parcours et les règles sont fixes). 0.1.1 (audit du 12/12/2026) : le bloc
-  // « Restaurer les réglages » ne s'affiche qu'à partir du premier réglage d'usage (format.md : pas de tuile « à venir ») ;
-  // le code et l'API restent prêts.
+  // 0.5.0 : premier réglage d'usage, « Corriger automatiquement les films trouvés » (interrupteur, éteint par défaut),
+  // dans la tuile « Réglages » (format.md § 8 : un seul bouton plein « Enregistrer », inactif tant que rien n'a changé).
+  // Le bloc « Restaurer les réglages » s'affiche donc désormais (0.1.1 : il attendait le premier réglage d'usage).
   import { onMount } from 'svelte'
   import { api } from '$lib/api.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import { dateCourte, nombre } from '$lib/format.js'
+  import ToutAjouter from '$lib/ToutAjouter.svelte'
 
   let { session, deconnecter } = $props()
 
-  // Nom affiché de chaque réglage d'usage (aucun pour l'instant)
-  const NOMS = {}
+  // Nom affiché de chaque réglage d'usage
+  const NOMS = { corriger_auto: 'Corriger automatiquement les films trouvés' }
   const nom = (cle) => NOMS[cle] ?? cle
   const AVEC_REGLAGES = Object.keys(NOMS).length > 0
+
+  // ------------------------------------------------------------ réglages d'usage
+  let reglages = $state(null)
+  let brouillon = $state({ corriger_auto: false })
+  let messageReglages = $state('')
+  let enregistrement = $state(false)
+  const modifie = $derived(reglages && JSON.stringify(brouillon) !== JSON.stringify(reglages))
+
+  async function lireReglages() {
+    try {
+      reglages = (await api.get('/api/reglages')).reglages
+      brouillon = { ...reglages }
+    } catch (err) {
+      messageReglages = err.message
+    }
+  }
+
+  async function enregistrer(e) {
+    e.preventDefault()
+    enregistrement = true
+    try {
+      reglages = (await api.put('/api/reglages', brouillon)).reglages
+      brouillon = { ...reglages }
+      messageReglages = 'Réglages enregistrés.'
+    } catch (err) {
+      messageReglages = err.message
+    }
+    enregistrement = false
+    lireResume()
+  }
+  const horsFile = $derived(resume?.corrections?.file?.hors_file ?? 0)
 
   // ------------------------------------------------------------ outils et parcours
   let resume = $state(null)
@@ -121,6 +153,7 @@
 
   onMount(() => {
     lireResume()
+    lireReglages()
     if (AVEC_REGLAGES) lireDates()
   })
 </script>
@@ -168,6 +201,48 @@
       <div><Button size="lg" class="h-11 px-4" onclick={rearmer}>Réarmer les corrections</Button></div>
     {/if}
     {#if messageRearmer}<p class="text-sm" role="status">{messageRearmer}</p>{/if}
+  </section>
+
+  <section class="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Réglages">
+    <div>
+      <h2 class="text-lg font-semibold">Réglages</h2>
+      <p class="mt-1 text-sm text-muted-foreground">Ils se changent ici. L'Anneau en garde une copie chaque nuit.</p>
+    </div>
+    {#if !reglages}
+      <p class="text-sm text-muted-foreground" role="status">{messageReglages || 'Lecture des réglages…'}</p>
+    {:else}
+      <form class="flex flex-col gap-3" onsubmit={enregistrer}>
+        <div class="flex items-center justify-between gap-3 text-sm">
+          <span id="libelle-auto" class="min-w-0 font-medium">{nom('corriger_auto')}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={brouillon.corriger_auto}
+            aria-labelledby="libelle-auto"
+            onclick={() => (brouillon.corriger_auto = !brouillon.corriger_auto)}
+            class="inline-flex h-11 w-14 shrink-0 items-center justify-center rounded-full"
+          >
+            <span class="relative inline-flex h-7 w-12 items-center rounded-full border transition-colors
+                         {brouillon.corriger_auto ? 'border-transparent bg-primary' : 'bg-muted'}">
+              <span class="inline-block size-5 rounded-full transition-transform
+                           {brouillon.corriger_auto ? 'translate-x-6 bg-primary-foreground' : 'translate-x-1 bg-foreground'}"></span>
+            </span>
+          </button>
+        </div>
+        <p class="text-sm text-muted-foreground">
+          Allumé : chaque film trouvé « à corriger » à la fin de son analyse entre dans la file, puis il est corrigé à son tour,
+          un film à la fois. Éteint : rien ne part sans ton bouton.
+        </p>
+        {#if reglages.corriger_auto && horsFile > 0 && !resume?.corrections?.refus?.length}
+          <p class="text-sm">Les films déjà « à corriger » n'y sont pas ajoutés d'office :</p>
+          <ToutAjouter n={horsFile} relire={lireResume} />
+        {/if}
+        <div class="flex flex-wrap items-center gap-3">
+          <Button type="submit" size="lg" class="h-11 px-4" disabled={!modifie || enregistrement}>{enregistrement ? 'Enregistrement…' : 'Enregistrer'}</Button>
+          {#if messageReglages}<p class="text-sm" role="status">{messageReglages}</p>{/if}
+        </div>
+      </form>
+    {/if}
   </section>
 
   <section class="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Journal des corrections">

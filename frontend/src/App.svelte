@@ -121,9 +121,9 @@
           {:else if page === 'reglages'}
             <Reglages {session} {deconnecter} />
           {:else if page === 'a-traiter'}
-            <ATraiter {resume} erreur={erreurResume} ondeconnecte={() => (connecte = false)} />
+            <ATraiter {resume} erreur={erreurResume} ondeconnecte={() => (connecte = false)} relire={lireResume} />
           {:else}
-            <Salle {resume} erreur={erreurResume} ondeconnecte={() => (connecte = false)} />
+            <Salle {resume} erreur={erreurResume} ondeconnecte={() => (connecte = false)} relire={lireResume} />
           {/if}
         </div>
       {/key}

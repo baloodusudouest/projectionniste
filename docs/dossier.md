@@ -251,3 +251,36 @@ Retenus : alerte si Radarr cesse de suivre les films supprimés ou si sa corbeil
 ## Jamais essayé sur la vraie installation (0.3.0)
 Le webhook réel de Radarr, l'API réelle de Bazarr, la correspondance des chemins QNAP / Synology, les vraies étiquettes de pistes des sorties françaises, la durée de lecture du stock sur le NAS.
 
+
+---
+
+# H. File de corrections et correction automatique (0.5.0, 13/12/2026)
+
+Demande du propriétaire (13/12/2026) : « correction automatique dès qu'il y a un élément trouvé, ou au moins permettre de rajouter les corrections à la suite (sans attendre que la précédente soit finie) ». Choix faits en questions cliquables.
+
+## 1. File + automatique en option
+- **File** : on ajoute des films à corriger à la suite pendant qu'une correction tourne ; ils passent **un par un, dans l'ordre**. Le bouton « Corriger… » d'un film passe toujours par la file : si rien ne tourne, le travailleur le prend aussitôt (« Correction lancée ») ; sinon il prend sa place (« En file, position n »). Un film n'est qu'une fois dans la file.
+- **Correction automatique** : réglage d'usage `corriger_auto` (« Corriger automatiquement les films trouvés »), **éteint par défaut**, dans Réglages, sauvegardé chaque nuit par l'Anneau comme les autres réglages (aucune variable de stack). Allumé, chaque film qui devient « à corriger » **à la fin de son analyse** entre dans la file (origine « auto »). Les films qui arrivent par Radarr y entrent de la même façon, une fois vus par le parcours et analysés.
+- **« Tout ajouter à la file »** (Salle, À traiter, et Réglages quand l'automatique est allumé) : chaque film « à corriger » pas encore dans la file, dans l'ordre de la liste. Les échecs de correction n'y vont pas (ils ne sont pas « à corriger »). Utile aussi sans l'automatique.
+- **Retirer** un film de la file : bouton dans la Salle (file) et sur la fiche du film. Pas de monter / descendre.
+
+## 2. Échecs, refus et pauses
+- **Échec d'une correction de la file** : le film est sauté ; il reste « échec de correction » avec sa raison ; la file continue avec les suivants. **Plus de blocage global** jusqu'au réarmement pour un échec propre à un film (l'ancien blocage n'est plus posé ; s'il reste en base d'une version précédente, il est respecté et « Réarmer » l'enlève).
+- **Refus généraux** (lecture seule, `FILMS_ROOT` absent, corbeille `#recycle` absente ou fermée, Plex non réglé ou muet) : la file est **en pause** avec la raison affichée (« File en pause : … »), rien n'en est retiré ; elle reprend seule quand la cause disparaît (revérifiée à chaque tour du travailleur, toutes les minutes, ou dès un geste). Le bouton de l'écran, lui, refuse tout de suite avec la raison (comme avant).
+- **Place insuffisante pour CE film** : il sort de la file avec la raison (« place insuffisante »), il reste « à corriger » ; la raison est écrite en tête des raisons du film.
+- **Lecture Plex** du film suivant : la file attend la fin de la lecture, sans retirer le film (l'analyse continue pendant la pause). Si la lecture commence pendant la correction (contrôle juste avant le remplacement), rien n'est remplacé, le film n'est pas mis en échec : il reprend sa place en tête de la file, qui attend.
+- **Signature** : un film dont la signature (taille-date) a changé depuis son ajout est retiré de la file avec la raison « le film a changé », jamais corrigé. Un film qui n'est plus dans la liste, ou plus « à corriger », est retiré aussi.
+- Aucune autre limite : pas d'horaires, pas de plafond.
+
+## 3. Ce qui ne change pas
+Tout le palier 2 (§ C) reste identique pour chaque correction : relevés inode/taille/date, contrôles obligatoires, lien dur dans `#recycle`, `os.replace`, reprise au démarrage. Un seul travail lourd à la fois (`verrou_lourd`) : l'analyse est en pause pendant une correction **et tant que la file avance** (elle reprend pendant une pause de la file). Le bouton n'accepte qu'une demande JSON de l'écran (`_meme_origine`) avec la signature du film ; « Retirer » et « Tout ajouter » aussi. Le compteur « n / 10 vus au projecteur » reste dans la Salle.
+
+## 4. Construction
+- Base : table `file_corrections` (film_id unique, ordre, ajouté le, origine `main`|`auto`, signature), créée par `CREATE TABLE IF NOT EXISTS` (migration douce).
+- `Atelier` (`app/correction.py`) : un travailleur de fond (tâche asyncio, lancé au premier ajout, et au démarrage si la file n'est pas vide) prend le premier film quand rien n'est en cours ; `prochain()` fait les vérifications sans écrire ; chaque correction passe par `executer` → `corriger` comme avant. Après chaque film fini, sauté ou retiré : `A_TRAITER.oublier()` (tâche de fond, hors middleware) et réveil de l'analyse.
+- API : `POST /api/films/{id}/corriger` (ajoute à la file ; rend `en_file`, `position`, `message`), `POST /api/file/tout`, `POST /api/file/{id}/retirer` ; `/api/resume` → `corrections.file` (films dans l'ordre : titre, origine, position ; pause ; auto ; nombre hors file ; derniers sortis) ; `/api/films` → `occupe` et `file_position` de chaque film.
+- « À traiter » (contrat 4) : mêmes tuiles ; un film en file reste compté une fois, dans « À corriger ».
+- Écrans : Salle (file sous la correction en cours, « auto », « Retirer », bandeau de pause, « Tout ajouter à la file »), fiche (« Ajouter à la file » quand une correction tourne ou que la file n'est pas vide ; position et « Retirer » pour un film en file), Réglages (interrupteur et « Enregistrer » ; le bloc « Restaurer les réglages » apparaît avec ce premier réglage d'usage).
+
+## Jamais essayé sur la vraie installation (0.5.0)
+Tout : la file sur le NAS, la reprise après une pause réelle (corbeille DSM, Plex), l'enchaînement de plusieurs corrections longues, la correction automatique sur les films trouvés par le parcours.

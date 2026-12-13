@@ -2,6 +2,8 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.5.0 (13 décembre 2026)** : file de corrections (ajout à la suite pendant une correction, un par un dans l'ordre), correction automatique en option (éteinte par défaut), « Tout ajouter à la file », échec d'un film sans blocage, pause de la file sur refus général ou lecture Plex. **Jamais essayé sur la vraie installation.**
+>
 > **0.4.0 (13 décembre 2026)** : contrat 4, l'Anneau lit les nombres « À traiter » (`/api/maison/a-traiter`) et ouvre l'appli sur la tuile. **Jamais essayé sur la vraie installation.**
 >
 > **0.3.0 (12 décembre 2026)** : contrôle de la langue à l'import (webhook de Radarr) : VFQ seul écarté (liste noire, fichier dans la corbeille de Radarr), VO française en VFQ → sous-titres par Bazarr, stock signalé, équipes fautives proposées puis exclues du format « MULTi présumé VFF » sur bouton. Construite en parallèle de la 0.2.0, pas encore déployée (choix du propriétaire). **Jamais essayé sur la vraie installation.**
@@ -9,6 +11,10 @@ Fichier à lire en premier dans une nouvelle session, et à mettre à jour à ch
 > **0.2.0 (12 décembre 2026)** : classement fiable (tolérance 2 px, Sans DV d'abord, mesure des bandes, échecs nommés) et palier 2 (bouton « Corriger… », lien dur dans `#recycle` + `os.replace`, Plex). Au premier démarrage, environ 1 500 films repartent en file (règles changées) : la plupart en quelques secondes (ffprobe), environ 75 avec lecture complète et mesure. **Jamais essayé sur la vraie installation.**
 >
 > **0.1.1 (12 décembre 2026)** : bloc « Restaurer » masqué tant qu'il n'y a aucun réglage d'usage ; garde du socle 0.12.5, une adresse `/api`, `/ha`, `/externe` inconnue répond 404 (audit « 20 signes »). Jamais essayé sur la vraie installation.
+
+## État (13/12/2026) — 0.5.0 : file de corrections et correction automatique
+
+Dossier : `docs/dossier.md` § H. `app/base.py` : table `file_corrections` et méthodes `file_*`, `a_corriger_hors_file`, `noter_sortie_file`. `app/correction.py` : `Atelier` réécrit (le reste du module est inchangé) : `prochain()` (vérifications sans écriture : refus généraux → pause, film disparu / changé / plus à corriger → sorti, lecture Plex ou Plex muet → pause, place → sorti), travailleur asyncio `_travailler` (lancé par `signaler()`, depuis la boucle ou un fil ; au démarrage si la file n'est pas vide et les tâches de fond actives), `executer` sans blocage après un échec, `file_active()` = pause de l'analyse. `app/analyse.py` : `Moteur.apres_analyse` (film devenu « à corriger »). `app/main.py` : réglage `corriger_auto`, branchements dans `cycle`, routes `/api/file/tout`, `/api/file/{id}/retirer`, `corrections.file` dans `/api/resume`, `occupe` et `file_position` dans `/api/films`. Écran : `FileCorrections.svelte`, `ToutAjouter.svelte`, `CorrectionFilm.svelte`, Réglages (interrupteur). 302 tests (60 sautés en local sans dovi_tool ni mkvmerge : la CI les lance). Jamais essayé sur la vraie installation.
 
 ## État (13/12/2026) — 0.4.0 : contrat 4, « À traiter » lu par l'Anneau
 
@@ -33,7 +39,7 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 
 ## Prochaine étape
 
-0. **Déployer 0.2.0 et 0.3.0 ensemble** : stack (note `homelab yml` du coffre) avec les six variables `PROJECTIONNISTE_RADARR_*` et `PROJECTIONNISTE_BAZARR_*` ; dans Radarr, « Settings › Connect › + › Webhook » : URL `http://<NAS>:8109/externe/radarr`, méthode POST, « On Import » et « On Upgrade », identifiant au choix, mot de passe = `PROJECTIONNISTE_RADARR_WEBHOOK_JETON` ; bouton « Test » (attendu : 200). Bazarr était injoignable le 12/12/2026 : vérifier qu'il tourne.
+0. **Déployer 0.2.0 à 0.5.0 ensemble** (la 0.4.0 et la 0.5.0 n'ajoutent aucune variable ; la correction automatique est éteinte au premier démarrage) : stack (note `homelab yml` du coffre) avec les six variables `PROJECTIONNISTE_RADARR_*` et `PROJECTIONNISTE_BAZARR_*` ; dans Radarr, « Settings › Connect › + › Webhook » : URL `http://<NAS>:8109/externe/radarr`, méthode POST, « On Import » et « On Upgrade », identifiant au choix, mot de passe = `PROJECTIONNISTE_RADARR_WEBHOOK_JETON` ; bouton « Test » (attendu : 200). Bazarr était injoignable le 12/12/2026 : vérifier qu'il tourne.
 1. Stack : retirer `:ro` du montage des films, ajouter `PROJECTIONNISTE_PLEX_URL` et `PROJECTIONNISTE_PLEX_JETON` (note `homelab yml` du coffre), vérifier que la corbeille du dossier partagé Films est activée et que `#recycle` existe.
 2. Laisser finir la nouvelle analyse, relire « à corriger » (attendu : une poignée de vrais cas) et « à vérifier ».
 3. Première correction sur un petit film « à corriger », contrôle sur le Valerion, « Vu au projecteur ». Dix films vus = condition du palier 3.
@@ -46,13 +52,17 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 - Les échecs d'analyse ne sont relus qu'au bouton « Relancer le parcours », pas chaque nuit.
 - Un parcours ne retire rien si la racine est illisible, vide alors qu'on connaît des films (volume non monté), ou si un sous-dossier n'a pas pu être lu.
 - Lecture seule toujours vraie au palier 1 : `PROJECTIONNISTE_LECTURE_SEULE` est sans effet avant le palier 2.
-- Aucun réglage d'usage au palier 1 ; sauvegarde de l'Anneau et « Restaurer » branchées sur une liste vide.
+- Aucun réglage d'usage au palier 1 ; sauvegarde de l'Anneau et « Restaurer » branchées sur une liste vide. 0.5.0 : premier réglage, `corriger_auto` (sans variable de stack).
+- 0.5.0 : le bouton de l'écran refuse tout de suite sur un refus général (lecture seule, corbeille, Plex non réglé) ; l'ajout automatique, lui, entre dans la file, qui se met en pause. Un film « échec de correction » ne revient pas dans la file (ni « Tout ajouter ») : rien ne le remet « à corriger » hors d'une nouvelle analyse.
+- 0.5.0 : l'analyse attend tant que la file avance (pas seulement pendant une correction), pour que la file passe d'un film à l'autre sans qu'une analyse longue s'intercale ; elle reprend pendant une pause de la file.
 - Service de Connexion `dossier-films` : à inscrire dans la liste fermée du coffre (Format — 9 Fiches Connexion).
 - Copie nocturne de la base à 02:30 : `maison.HEURES_COPIE` (socle) ne connaît pas Projectionniste, un créneau doit y être réservé (`app/main.py`, `HEURE_COPIE`).
 - Couleur : rouge velours `#a11734` (à ajouter au tableau de `docs/format.md` du socle).
 - Versions apt de ffmpeg et mkvtoolnix **non figées** (arguments `FFMPEG_APT_VERSION` et `MKVTOOLNIX_APT_VERSION` du Dockerfile, vides) : elles sont celles de l'image Debian à la construction, affichées dans les journaux et dans Réglages. dovi_tool 2.3.4 est figé avec sa somme SHA-256.
 
 ## Pièges
+
+- **File (0.5.0)** : le travailleur vit dans la boucle de l'appli (`Atelier.brancher`) ; depuis un fil (fin d'analyse), toujours passer par `signaler()` (`call_soon_threadsafe`). Les tests de la file remplacent `correction.corriger` par une fausse correction (`tests/test_file.py`) et mettent `atelier.periode_s` à 0,2 s. Le test d'écran qui met un film en file l'en retire à la fin (serveur partagé) ; tant qu'un film est en file, les autres fiches disent « Ajouter à la file » au lieu de « Corriger… ».
 
 - **Langue** : ffprobe ne donne pas l'étiquette IETF (`fr-CA`) : `mkvmerge -J` d'abord. Le composant commun « Connexion » passe en tuiles au-delà de 3 services : la fiche s'ouvre d'un clic (tests d'écran adaptés).
 - **Radarr** : `POST /history/failed/{id}` prend l'id de l'évènement « grabbed » (même `downloadId`), pas celui de l'import. Un import manuel n'a pas de « grabbed » : signalé seulement.

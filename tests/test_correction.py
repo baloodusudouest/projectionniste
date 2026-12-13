@@ -233,8 +233,12 @@ def test_api_bouton_refus_puis_correction(installation, tmp_path):
         assert c.post(f"/api/films/{film['id']}/corriger", json={"signature": "0-0"}).status_code == 409
         r = c.post(f"/api/films/{film['id']}/corriger", json={"signature": film["signature"]})
         assert r.status_code == 200, r.text
-        fin = time.time() + 120
-        while time.time() < fin and c.get("/api/resume").json()["corrections"]["en_cours"]:
+        assert r.json()["en_file"] is False and r.json()["message"] == "Correction lancée."
+        fin = time.time() + 120          # 0.5.0 : la demande passe par la file, le travailleur la prend aussitôt
+        while time.time() < fin:
+            corr = c.get("/api/resume").json()["corrections"]
+            if not corr["en_cours"] and not corr["file"]["films"]:
+                break
             time.sleep(0.2)
         f = c.get("/api/films").json()["films"][0]
         assert f["etat"] == "corrige", f

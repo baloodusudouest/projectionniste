@@ -149,11 +149,12 @@ def test_service_dossier_des_films_voyant_et_nombre(tmp_path, racine):
     main.ETAT.clear()
 
 
-def test_sauvegarde_de_nuit_sans_reglage(client, monkeypatch):
+def test_sauvegarde_de_nuit_avec_le_reglage_automatique(client, monkeypatch):
+    """0.5.0 : premier réglage d'usage, « corriger_auto » (éteint par défaut), dans la copie de nuit de l'Anneau."""
     monkeypatch.setenv("MAISON_JETON", "jeton-commun-de-test-12345")
     assert client.get("/externe/sauvegarde").status_code == 401
     r = client.get("/externe/sauvegarde", headers={"Authorization": "Bearer jeton-commun-de-test-12345"})
-    assert r.status_code == 200 and r.json()["appli"] == "projectionniste" and r.json()["reglages"] == {}
+    assert r.status_code == 200 and r.json()["appli"] == "projectionniste" and r.json()["reglages"] == {"corriger_auto": False}
     monkeypatch.delenv("MAISON_JETON")
     assert client.get("/externe/sauvegarde").status_code == 404
 

@@ -130,6 +130,7 @@ class Moteur:
         self.en_cours_depuis: str | None = None
         self.verrou_lourd = threading.Lock()      # partagé avec l'atelier de correction : un seul travail lourd à la fois
         self.en_pause = lambda: False             # vrai pendant une correction : l'analyse attend (réveillée après)
+        self.apres_analyse = lambda film_id, etat: None   # 0.5.0 : film devenu « à corriger » → file automatique
 
     def reveiller(self) -> None:
         self._reveil.set()
@@ -180,9 +181,14 @@ class Moteur:
             self.en_cours_depuis = maintenant()
             try:
                 resultat = analyser(Path(ligne["chemin"]), self.cfg.data)
-                self.base.enregistrer_resultat(ligne["id"], ligne["taille"], ligne["mtime_ns"], resultat)
+                garde = self.base.enregistrer_resultat(ligne["id"], ligne["taille"], ligne["mtime_ns"], resultat)
             finally:
                 self.en_cours_depuis = None
+        if garde and resultat.get("etat") == "a_corriger":
+            try:
+                self.apres_analyse(ligne["id"], resultat["etat"])
+            except Exception as exc:                  # noqa: BLE001 — la file automatique ne casse jamais l'analyse
+                journal.warning("ajout automatique à la file en échec (%s)", maison.message_erreur(exc))
         return True
 
     async def boucle_analyse(self) -> None:
