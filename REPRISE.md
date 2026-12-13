@@ -2,11 +2,17 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.4.0 (13 décembre 2026)** : contrat 4, l'Anneau lit les nombres « À traiter » (`/api/maison/a-traiter`) et ouvre l'appli sur la tuile. **Jamais essayé sur la vraie installation.**
+>
 > **0.3.0 (12 décembre 2026)** : contrôle de la langue à l'import (webhook de Radarr) : VFQ seul écarté (liste noire, fichier dans la corbeille de Radarr), VO française en VFQ → sous-titres par Bazarr, stock signalé, équipes fautives proposées puis exclues du format « MULTi présumé VFF » sur bouton. Construite en parallèle de la 0.2.0, pas encore déployée (choix du propriétaire). **Jamais essayé sur la vraie installation.**
 >
 > **0.2.0 (12 décembre 2026)** : classement fiable (tolérance 2 px, Sans DV d'abord, mesure des bandes, échecs nommés) et palier 2 (bouton « Corriger… », lien dur dans `#recycle` + `os.replace`, Plex). Au premier démarrage, environ 1 500 films repartent en file (règles changées) : la plupart en quelques secondes (ffprobe), environ 75 avec lecture complète et mesure. **Jamais essayé sur la vraie installation.**
 >
 > **0.1.1 (12 décembre 2026)** : bloc « Restaurer » masqué tant qu'il n'y a aucun réglage d'usage ; garde du socle 0.12.5, une adresse `/api`, `/ha`, `/externe` inconnue répond 404 (audit « 20 signes »). Jamais essayé sur la vraie installation.
+
+## État (13/12/2026) — 0.4.0 : contrat 4, « À traiter » lu par l'Anneau
+
+`maison.py` 0.12.0 (socle 0.14.0). `app/main.py` : `_tuiles_a_traiter()` (même calcul que `/api/resume`), `A_TRAITER = maison.monter_a_traiter(...)` après `monter_services`, middleware qui appelle `A_TRAITER.oublier()` après tout POST/PUT/PATCH/DELETE réussi. Écran : `id` sur chaque tuile de `ATraiter.svelte` et `LangueTraiter.svelte`, `AllerALaTuile` dans `ATraiter.svelte`, routeur de `App.svelte` coupé au premier « ? ». Une tuile ajoutée à l'écran doit l'être aussi dans `_tuiles_a_traiter` (même id). **Jamais essayé sur la vraie installation.**
 
 ## État (12/12/2026) — 0.3.0 : contrôle de la langue
 

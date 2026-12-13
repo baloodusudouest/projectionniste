@@ -1,5 +1,11 @@
 # Journal des versions
 
+## 0.4.0 — 13 décembre 2026 (contrat 4 : nombres « À traiter » lus par l'Anneau ; maison.py 0.12.0)
+- **Socle** : `app/maison.py` 0.12.0 (fonctions ajoutées : `monter_a_traiter`, `ATraiter`, `tuiles_a_traiter`) et `AllerALaTuile.svelte` recopiés par `diffuser_maison.py`.
+- **`GET /api/maison/a-traiter`** (session ou `ANNEAU_CLE`, jamais le jeton commun) : même calcul que l'écran (`/api/resume`), gardé 60 s, recalculé après tout geste d'écriture réussi (POST, PUT, PATCH, DELETE, y compris le webhook de Radarr). Tuiles publiées : « À corriger », « Échecs de correction », « À vérifier », « Échecs d'analyse », « À regarder » (Langue), « Équipes à exclure » (Langue). Non publiées, parce qu'elles informent sans rien attendre : « VFQ écartés », « VFQ dans le stock ».
+- **Écran « À traiter »** : chaque tuile porte son `id` (`a-corriger`, `echec-correction`, `a-verifier`, `echec-analyse`, `langue-signale`, `langue-equipes`) ; `#/a-traiter?tuile=<id>` ouvre l'écran, défile jusqu'à la tuile et ouvre sa liste. Le routeur ignore ce qui suit « ? ».
+- Tests : `tests/test_a_traiter.py` (accès, ids, nombres égaux à ceux de l'écran, geste puis lecture neuve) et ouverture sur une tuile dans `tests/test_ecran.py`. **Jamais essayé sur la vraie installation.**
+
 ## 0.3.0 — 12 décembre 2026 (contrôle de la langue à l'import)
 Dossier de l'évolution : `docs/dossier.md`, section « 0.3.0 » en fin de fichier.
 - **Webhook de Radarr** `POST /externe/radarr` (« Connect › Webhook », On Import et On Upgrade) : identifiant libre, mot de passe = `PROJECTIONNISTE_RADARR_WEBHOOK_JETON` (Basic, ou Bearer) ; vide ou moins de 16 caractères : porte fermée (404) ; jamais de jeton dans l'adresse. « Test » et les autres évènements sont ignorés (200). Chaque import ouvre un contrôle en base, repris au redémarrage.

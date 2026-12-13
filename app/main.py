@@ -225,6 +225,41 @@ SERVICES.ajouter(
 maison.monter_services(app, SERVICES, lambda r: "sessions" in ETAT and ETAT["sessions"].connecte(r.cookies))
 
 
+def _session_ok(r) -> bool:
+    return "sessions" in ETAT and ETAT["sessions"].connecte(r.cookies)
+
+
+def _tuiles_a_traiter() -> list[dict]:
+    """Contrat 4 : les tuiles de l'écran « À traiter », avec le MÊME calcul que l'écran (GET /api/resume :
+    compteurs par état, puis `langue` de _resume_langue). Les ids sont ceux des éléments de l'écran. Ne sont pas
+    publiés : « VFQ écartés » et « VFQ dans le stock », qui informent sans rien attendre de Julien."""
+    c = ETAT["base"].compteurs()
+    langue = _resume_langue()
+    return [
+        {"id": "a-corriger", "nom": "À corriger", "nombre": c.get("a_corriger", 0)},
+        {"id": "echec-correction", "nom": "Échecs de correction", "nombre": c.get("echec_correction", 0)},
+        {"id": "a-verifier", "nom": "À vérifier", "nombre": c.get("a_verifier", 0)},
+        {"id": "echec-analyse", "nom": "Échecs d'analyse", "nombre": c.get("echec", 0)},
+        {"id": "langue-signale", "nom": "À regarder",
+         "nombre": langue["controles"].get("signale", 0) + langue["controles"].get("echec", 0)},
+        {"id": "langue-equipes", "nom": "Équipes à exclure", "nombre": langue["equipes"]},
+    ]
+
+
+# Contrat 4 (socle 0.12.0) : « À traiter » lu par l'Anneau, monté après la garde comme les fiches.
+A_TRAITER = maison.monter_a_traiter(app, _tuiles_a_traiter, _session_ok, lien="#/a-traiter")
+
+
+@app.middleware("http")
+async def _oublier_a_traiter(request: Request, appel):
+    """Tout geste d'écriture (corriger, réarmer, parcours, exclure une équipe, webhook de Radarr, réglages) peut
+    changer l'« À traiter » : l'Anneau relit alors un calcul neuf au lieu de celui de la dernière minute."""
+    reponse = await appel(request)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and reponse.status_code < 400:
+        A_TRAITER.oublier()
+    return reponse
+
+
 # ================================================================ public
 
 @app.get("/health")

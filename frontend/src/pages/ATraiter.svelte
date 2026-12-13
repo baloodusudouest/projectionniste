@@ -3,16 +3,19 @@
   import { nombre } from '$lib/format.js'
   import ListeFilms from '$lib/ListeFilms.svelte'
   import LangueTraiter from '$lib/LangueTraiter.svelte'
+  import AllerALaTuile from '$lib/services/AllerALaTuile.svelte'   // contrat 4 : « ?tuile=<id> »
 
   let { resume, erreur = '', ondeconnecte } = $props()
 
   const TUILES = [
-    { etat: 'a_corriger', nom: 'À corriger', texte: 'La zone utile assombrit une partie de l\'image : bouton « Corriger… » sur chaque film.' },
-    { etat: 'echec_correction', nom: 'Échecs de correction', texte: 'Rien n\'a été remplacé. Lire la raison, puis « Réarmer les corrections » (Réglages).' },
-    { etat: 'a_verifier', nom: 'À vérifier', texte: 'Profil 8 autre que 8.1, mesure des bandes impossible, ou avertissement au remultiplexage : à regarder à l\'image.' },
-    { etat: 'echec', nom: "Échecs d'analyse", texte: 'Un outil n\'a pas pu lire le film. « Relancer le parcours » (Réglages) les remet en file.' },
+    { etat: 'a_corriger', id: 'a-corriger', nom: 'À corriger', texte: 'La zone utile assombrit une partie de l\'image : bouton « Corriger… » sur chaque film.' },
+    { etat: 'echec_correction', id: 'echec-correction', nom: 'Échecs de correction', texte: 'Rien n\'a été remplacé. Lire la raison, puis « Réarmer les corrections » (Réglages).' },
+    { etat: 'a_verifier', id: 'a-verifier', nom: 'À vérifier', texte: 'Profil 8 autre que 8.1, mesure des bandes impossible, ou avertissement au remultiplexage : à regarder à l\'image.' },
+    { etat: 'echec', id: 'echec-analyse', nom: "Échecs d'analyse", texte: 'Un outil n\'a pas pu lire le film. « Relancer le parcours » (Réglages) les remet en file.' },
   ]
-  let ouvert = $state('a_corriger')
+  // « #/a-traiter?tuile=<id> » ouvre aussi la liste de la tuile (id des tuiles : voir _tuiles_a_traiter, app/main.py)
+  const voulue = new URLSearchParams(location.hash.split('?')[1] ?? '').get('tuile')
+  let ouvert = $state(TUILES.find((t) => t.id === voulue)?.etat ?? 'a_corriger')
   const k = $derived(resume?.compteurs ?? {})
   const choisie = $derived(TUILES.find((t) => t.etat === ouvert))
 </script>
@@ -34,6 +37,7 @@
       {@const n = k[t.etat] ?? 0}
       <button
         type="button"
+        id={t.id}
         aria-pressed={ouvert === t.etat}
         aria-label="{t.nom} : {n}"
         onclick={() => (ouvert = t.etat)}
@@ -56,6 +60,8 @@
       <ListeFilms etat={ouvert} vide="Rien à traiter ici." {ondeconnecte} />
     {/key}
   </section>
+
+  <AllerALaTuile pret={resume != null} />
 
   <LangueTraiter lectureSeule={resume.lecture_seule} {ondeconnecte} />
 {/if}

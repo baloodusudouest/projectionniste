@@ -1,5 +1,6 @@
-"""Module commun des applis maison — contrat 3 (20/11/2026 ; contrat 1 : variables communes, contrat 2 : réglages et
-sauvegarde, contrat 3 : fiches « Connexion » communes, /api/maison/services), socle 0.11.0 (voir VERSION_SOCLE ;
+"""Module commun des applis maison — contrat 4 (13/12/2026 ; contrat 1 : variables communes, contrat 2 : réglages et
+sauvegarde, contrat 3 : fiches « Connexion » communes, /api/maison/services, contrat 4 : nombres « À traiter » lus
+par l'Anneau, /api/maison/a-traiter), socle 0.12.0 (voir VERSION_SOCLE ;
 0.11.0 : guide facultatif d'une fiche — réglages lus, « Allumer normalement », « En cas de problème », installation).
 
 Fichier de référence : baloodusudouest/socle, app/maison.py. Il est copié TEL QUEL dans chaque appli
@@ -13,8 +14,9 @@ Variables communes de la stack (aucune valeur dans le code) :
   MAISON_LECTURE_SEULE   « oui » : aucune appli n'écrit chez un service extérieur ; la variable propre à une appli,
                          si elle est posée (« oui » ou « non »), l'emporte pour cette appli
   MAISON_ANNEAU_URL      adresse de l'Anneau dans la stack (défaut http://anneau:8094), pour l'annuaire et les sauvegardes
-  ANNEAU_CLE             clé de lecture de l'Anneau (contrat 3) : n'ouvre QUE /api/maison/services et son « Vérifier » ;
-                         vide = l'Anneau ne lit pas les fiches. Se change seule, sans toucher MAISON_JETON.
+  ANNEAU_CLE             clé de lecture de l'Anneau (contrats 3 et 4) : n'ouvre QUE /api/maison/services, son
+                         « Vérifier » et /api/maison/a-traiter ; vide = l'Anneau ne lit ni les fiches ni les nombres.
+                         Se change seule, sans toucher MAISON_JETON.
 
 Sauvegarde des réglages (contrat de sauvegarde 1) : chaque appli garde ses réglages d'usage (classe Reglages, ou sa
 propre table) et les rend par GET /externe/sauvegarde (jeton commun) avec sauvegarde(...) ; l'Anneau les collecte
@@ -38,6 +40,14 @@ de l'appli, ou ANNEAU_CLE. Le détail affiché est nettoyé (aucune adresse, auc
 L'interface commune est frontend/src/lib/services/ (FicheService.svelte, Services.svelte), recopiée et signée comme
 ce fichier (tools/diffuser_maison.py).
 
+« À traiter » (contrat 4, 0.12.0) : chaque appli qui a un écran « À traiter » appelle
+monter_a_traiter(app, calcul, session_ok, lien="#/a-traiter") ; calcul() rend ses tuiles
+[{"id", "nom", "nombre"}] (le même calcul que son écran, des NOMBRES et des libellés génériques, jamais un nom de
+personne). GET /api/maison/a-traiter (session ou ANNEAU_CLE) rend {contrat, lien, tuiles: [{id, nom, nombre, lien}],
+total, le} ; le calcul est gardé 60 s et arrêté au bout de 8 s (l'ancien résultat revient alors, ou une erreur
+nettoyée). Le lien d'une tuile est « <lien>?tuile=<id> » : l'écran de l'appli s'ouvre sur la tuile dont l'élément
+porte id="<id>" (composant commun frontend/src/lib/services/AllerALaTuile.svelte).
+
 Bibliothèque standard seulement : aucune dépendance ajoutée aux applis (monter_services importe Starlette au moment
 de l'appel, là où l'appli est une appli FastAPI).
 """
@@ -60,8 +70,9 @@ import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-CONTRAT = 3
-VERSION_SOCLE = "0.11.1"      # version du socle d'où vient ce fichier (publiée dans /health : version_socle)
+CONTRAT = 3                   # contrat des fiches « Connexion » (lu par l'Anneau : ne pas changer pour le contrat 4)
+CONTRAT_A_TRAITER = 1         # 0.12.0 : forme de /api/maison/a-traiter (contrat 4)
+VERSION_SOCLE = "0.12.0"      # version du socle d'où vient ce fichier (publiée dans /health : version_socle)
 VRAI = {"oui", "1", "true", "yes", "vrai"}
 FAUX = {"non", "0", "false", "no", "faux"}
 
@@ -1098,6 +1109,100 @@ def monter_services(app, registre: Services, session_ok) -> None:
                 return _reponse({"detail": "Service inconnu."}, 404)
         return _reponse({"detail": "Not Found"}, 404)
 
+# ---------------------------------------------------------------- « À traiter » lu par l'Anneau (contrat 4, 0.12.0)
+
+CHEMIN_A_TRAITER = "/api/maison/a-traiter"
+DUREE_A_TRAITER_S = 60         # un calcul gardé une minute : l'Anneau peut relire sans charger l'appli
+DELAI_A_TRAITER_S = 8          # au-delà, le calcul en cours continue mais la réponse part sans lui
+_ID_TUILE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def tuiles_a_traiter(brutes, lien: str = "#/a-traiter") -> list[dict]:
+    """Tuiles relues champ par champ : id court (lettres minuscules, chiffres, tirets), nom d'une ligne (60 caractères
+    au plus, secrets et adresses retirés), nombre entier ≥ 0 ; une tuile mal formée est écartée sans bruit."""
+    sortie, vus = [], set()
+    for b in brutes or []:
+        if not isinstance(b, dict):
+            continue
+        ident = str(b.get("id") or "")
+        n = b.get("nombre")
+        if not _ID_TUILE.match(ident) or ident in vus or isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            continue
+        nom = nettoyer_detail(str(b.get("nom") or "")) or ident
+        vus.add(ident)
+        sortie.append({"id": ident, "nom": nom[:60], "nombre": n, "lien": f"{lien}?tuile={ident}"})
+    return sortie
+
+
+class ATraiter:
+    """Le dernier calcul des tuiles « À traiter » d'une appli, gardé DUREE_A_TRAITER_S ; un seul calcul à la fois."""
+
+    def __init__(self, calcul, lien: str = "#/a-traiter", horloge=time.monotonic):
+        if not str(lien).startswith("#/"):
+            raise ValueError("Le lien de l'écran « À traiter » commence par « #/ ».")
+        self.calcul, self.lien, self.horloge = calcul, lien, horloge
+        self._verrou = threading.Lock()
+        self._dernier: dict | None = None
+        self._quand = -math.inf
+        self._en_cours: threading.Thread | None = None
+
+    def _calculer(self) -> None:
+        try:
+            tuiles = tuiles_a_traiter(self.calcul(), self.lien)
+            res = {"tuiles": tuiles, "total": sum(t["nombre"] for t in tuiles)}
+        except Exception as exc:                          # noqa: BLE001 — l'erreur se lit, l'appli ne tombe pas
+            res = {"erreur": nettoyer_detail(message_erreur(exc)) or "Calcul impossible."}
+        res["le"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._verrou:
+            self._dernier, self._quand = res, self.horloge()
+
+    def lire(self, delai: float = DELAI_A_TRAITER_S) -> dict:
+        with self._verrou:
+            frais = self._dernier is not None and self.horloge() - self._quand < DUREE_A_TRAITER_S
+            fil = self._en_cours
+            if not frais and (fil is None or not fil.is_alive()):
+                fil = self._en_cours = threading.Thread(target=self._calculer, daemon=True, name="a-traiter")
+                fil.start()
+        if not frais and fil is not None:
+            fil.join(delai)
+        with self._verrou:
+            res = dict(self._dernier) if self._dernier is not None else {"erreur": "Calcul encore en cours.", "le": None}
+        return {"contrat": CONTRAT_A_TRAITER, "lien": self.lien, "tuiles": [], "total": 0, **res}
+
+    def oublier(self) -> None:
+        """À appeler après un geste qui change l'« À traiter » : la prochaine lecture recalcule."""
+        with self._verrou:
+            self._quand = -math.inf
+
+
+def monter_a_traiter(app, calcul, session_ok, lien: str = "#/a-traiter") -> ATraiter:
+    """Branche GET /api/maison/a-traiter (contrat 4) AVANT la garde de l'appli (à appeler après ses autres
+    @app.middleware, comme monter_services). Accès : session de l'appli, ou ANNEAU_CLE ; rien d'autre."""
+    from starlette.concurrency import run_in_threadpool   # import local : maison.py reste sans dépendance
+    from starlette.responses import JSONResponse
+
+    registre = ATraiter(calcul, lien)
+
+    @app.middleware("http")
+    async def _a_traiter_maison(request, appel):
+        if request.url.path.rstrip("/") != CHEMIN_A_TRAITER:
+            return await appel(request)
+        try:
+            permis = cle_anneau_valide(request.headers) or bool(session_ok(request))
+        except Exception:                                 # noqa: BLE001 — garde illisible : refus
+            permis = False
+        if not permis:
+            r = JSONResponse({"detail": "Connexion nécessaire."}, status_code=401)
+        elif request.method != "GET":
+            r = JSONResponse({"detail": "Method Not Allowed"}, status_code=405)
+        else:
+            r = JSONResponse(await run_in_threadpool(registre.lire))
+        r.headers["Cache-Control"] = "no-store"
+        return r
+
+    return registre
+
+
 # ---------------------------------------------------------------- empreinte (copie non retouchée)
 
 def empreinte_calculee(chemin: str | Path | None = None) -> str:
@@ -1112,7 +1217,7 @@ def empreinte_ecrite(chemin: str | Path | None = None) -> str:
 
 
 MARQUE_INTERFACE = "\n<!-- empreinte: "          # fichiers communs de l'interface (frontend/src/lib/services/*.svelte)
-FICHIERS_INTERFACE = ("FicheService.svelte", "Services.svelte")
+FICHIERS_INTERFACE = ("FicheService.svelte", "Services.svelte", "AllerALaTuile.svelte")
 
 
 def empreinte_interface(chemin: str | Path) -> tuple[str, str]:
@@ -1122,4 +1227,4 @@ def empreinte_interface(chemin: str | Path) -> tuple[str, str]:
         return "", hashlib.sha256(texte.rstrip("\n").encode("utf-8")).hexdigest()[:16]
     corps, fin = texte.rsplit(MARQUE_INTERFACE, 1)
     return fin.replace("-->", "").strip(), hashlib.sha256(corps.rstrip("\n").encode("utf-8")).hexdigest()[:16]
-# empreinte: a8ec7faa7d64beae
+# empreinte: ef43b95657e5a9ad

@@ -83,6 +83,7 @@ def adresse(tmp_path_factory):
             os.truncate(fichier, DEMO[titre][6] * GO)          # fichier creux : la taille voulue sans l'espace disque
     main.ETAT.clear()
     main.SERVICES._dernier.clear()
+    main.A_TRAITER.oublier()
     main.ETAT["cfg"] = Config(password=MDP, data=tmp_path_factory.mktemp("ecran"), static=STATIQUE, attente_connexion=False,
                               films_root=racine, taches_de_fond=False)
     main.ETAT["lire_anneau"] = faux_anneau
@@ -322,6 +323,21 @@ def test_a_traiter_langue(navigateur, adresse, taille):
     assert equipes.get_by_role("button", name="Exclure dans Radarr").is_disabled()       # démonstration en lecture seule
     groupe.get_by_role("button", name="À regarder : 1").click()
     page.get_by_text("import manuel").wait_for()
+    sans_debordement(page)
+    assert erreurs == []
+    page.close()
+
+
+@pytest.mark.parametrize("taille", TAILLES)
+@pytest.mark.parametrize("tuile,etat", [("a-corriger", "À corriger"), ("echec-analyse", "Échecs d'analyse"),
+                                        ("langue-equipes", "Équipes à exclure")])
+def test_a_traiter_ouvert_sur_une_tuile_par_l_anneau(navigateur, adresse, taille, tuile, etat):
+    """Contrat 4 : « #/a-traiter?tuile=<id> » ouvre l'écran « À traiter », l'élément #<id> existe et sa liste est ouverte."""
+    page, erreurs = ouvrir(navigateur, adresse, taille, "a-traiter?tuile=" + tuile)
+    assert page.get_by_role("heading", level=1).inner_text() == "À traiter"
+    page.locator("#" + tuile).wait_for()
+    assert page.locator("#" + tuile).get_attribute("aria-pressed") == "true"
+    assert etat in page.locator("#" + tuile).inner_text()
     sans_debordement(page)
     assert erreurs == []
     page.close()

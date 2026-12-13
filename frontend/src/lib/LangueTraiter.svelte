@@ -17,7 +17,9 @@
 
   let langue = $state(null)
   let liste = $state([])
-  let ouvert = $state('ecarte')
+  // « #/a-traiter?tuile=langue-<id> » ouvre la liste de la tuile
+  const voulue = new URLSearchParams(location.hash.split('?')[1] ?? '').get('tuile')
+  let ouvert = $state(TUILES.find((t) => 'langue-' + t.id === voulue)?.id ?? 'ecarte')
   let erreur = $state('')
   let message = $state('')
   let envoi = $state('')
@@ -84,6 +86,7 @@
         {@const n = compte(t.id)}
         <button
           type="button"
+          id={'langue-' + t.id}
           aria-pressed={ouvert === t.id}
           aria-label="{t.nom} : {n}"
           onclick={() => (ouvert = t.id)}

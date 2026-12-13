@@ -32,7 +32,7 @@
   const aTraiter = $derived(resume ? (resume.compteurs.a_corriger ?? 0) + (resume.compteurs.echec_correction ?? 0) + (resume.compteurs.a_verifier ?? 0) + (resume.compteurs.echec ?? 0) + (resume.langue?.equipes ?? 0) : 0)
 
   function lirePage() {
-    const p = location.hash.replace('#/', '')
+    const p = location.hash.replace('#/', '').split('?')[0]   // contrat 4 : « #/a-traiter?tuile=… » ouvre l'écran
     return onglets.some((o) => o.page === p) ? p : 'salle'
   }
 
