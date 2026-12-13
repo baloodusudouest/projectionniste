@@ -724,26 +724,33 @@ class Atelier:
             self._apres()
 
     async def _corriger(self, film, tete) -> None:
-        if not self.base.file_retirer(film["id"]):  # retiré à la main entre-temps
-            return
-        cid = self.preparer(film)
+        # L'atelier est réservé AVANT que le film quitte la file : on ne voit jamais un instant « file vide et rien
+        # en cours » alors qu'une correction démarre (l'écran et les tests lisent la file, puis l'état en cours).
+        self.en_cours = {"film_id": film["id"], "titre": film["titre"], "etape": "départ",
+                         "depuis": datetime.now().astimezone().isoformat(timespec="seconds"), "cid": None}
         try:
-            async with maison.TACHES.tour_async(TACHE_CORRECTION):
-                res = await asyncio.to_thread(self.executer, film, cid)
-        except Exception as exc:                   # noqa: BLE001 — déjà noté par corriger
-            journal.warning("correction en erreur (%s)", maison.message_erreur(exc))
-            return
-        if not res["ok"] and res["raisons"] and str(res["raisons"][0]).startswith(MESSAGE_LECTURE):
-            # Lecture commencée pendant la correction : rien n'a été remplacé. Le film n'est pas en échec, il
-            # reprend sa place en tête de la file et la file attend la fin de la lecture.
+            if not self.base.file_retirer(film["id"]):  # retiré à la main entre-temps
+                return
+            cid = self.preparer(film)
             try:
-                raisons = json.loads(film["raisons"] or "[]")
-            except ValueError:
-                raisons = []
-            self.base.marquer_film(film["id"], "a_corriger", raisons)
-            frais = self.base.film(film["id"])
-            if frais is not None:
-                self.base.file_ajouter(frais, tete["origine"], en_tete=True)
+                async with maison.TACHES.tour_async(TACHE_CORRECTION):
+                    res = await asyncio.to_thread(self.executer, film, cid)
+            except Exception as exc:               # noqa: BLE001 — déjà noté par corriger
+                journal.warning("correction en erreur (%s)", maison.message_erreur(exc))
+                return
+            if not res["ok"] and res["raisons"] and str(res["raisons"][0]).startswith(MESSAGE_LECTURE):
+                # Lecture commencée pendant la correction : rien n'a été remplacé. Le film n'est pas en échec, il
+                # reprend sa place en tête de la file et la file attend la fin de la lecture.
+                try:
+                    raisons = json.loads(film["raisons"] or "[]")
+                except ValueError:
+                    raisons = []
+                self.base.marquer_film(film["id"], "a_corriger", raisons)
+                frais = self.base.film(film["id"])
+                if frais is not None:
+                    self.base.file_ajouter(frais, tete["origine"], en_tete=True)
+        finally:
+            self.en_cours = None
 
     # ---------------------------------------------------------------- une correction
 
@@ -756,12 +763,10 @@ class Atelier:
 
     def executer(self, film, cid: int) -> dict:
         """Corps bloquant (dans un fil) : attend la fin de l'analyse en cours, puis corrige. Un échec ne bloque plus
-        les corrections suivantes (0.5.0) : le film reste « échec de correction » avec sa raison."""
-        try:
-            with self.verrou_lourd:
-                def etape(nom: str) -> None:
-                    if self.en_cours is not None:
-                        self.en_cours["etape"] = nom
-                return corriger(film, self.cfg.films_root, self.base, self.plex, cid, etape)
-        finally:
-            self.en_cours = None
+        les corrections suivantes (0.5.0) : le film reste « échec de correction » avec sa raison. L'atelier est libéré
+        par `_corriger`, une fois le film remis en file s'il le faut."""
+        with self.verrou_lourd:
+            def etape(nom: str) -> None:
+                if self.en_cours is not None:
+                    self.en_cours["etape"] = nom
+            return corriger(film, self.cfg.films_root, self.base, self.plex, cid, etape)

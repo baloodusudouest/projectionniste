@@ -369,6 +369,9 @@ def resume():
     cours = base.en_cours()
     octets = base.total_octets("a_corriger")
     go = octets / OCTETS_PAR_GO
+    atelier: correction.Atelier = ETAT["atelier"]
+    file = atelier.etat_file()                # lue AVANT l'état en cours : un film quitte la file après la réservation
+    en_cours = atelier.en_cours
     return {
         "version": __version__,
         "lecture_seule": ETAT["cfg"].lecture_seule,
@@ -381,9 +384,8 @@ def resume():
                        "minutes": round(go * MINUTES_POUR_13_GO / 13)},
         "outils": ETAT["versions"],
         "corrections": {"vus_projecteur": base.nombre_vus_projecteur(), "objectif_vus": 10,
-                        "bloquees": ETAT["atelier"].bloque(), "en_cours": ETAT["atelier"].en_cours,
-                        "refus": ETAT["atelier"].refus_generaux() if not ETAT["atelier"].en_cours else [],
-                        "file": ETAT["atelier"].etat_file()},
+                        "bloquees": atelier.bloque(), "en_cours": en_cours,
+                        "refus": atelier.refus_generaux() if not en_cours else [], "file": file},
         "dossier_lisible": _racine_lisible(ETAT["cfg"]),
         "langue": _resume_langue(),
         "dernier_parcours": moteur.dernier_parcours,
