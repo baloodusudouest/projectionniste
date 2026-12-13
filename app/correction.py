@@ -176,19 +176,70 @@ def _duree_ns(info: dict) -> int:
     return int(((info.get("container") or {}).get("properties") or {}).get("duration") or 0)
 
 
-def _framemd5(fichier: Path, sortie: Path, masques: dict, delai: float) -> list[str]:
+TOLERANCE_PTS_MS = 1   # son et sous-titres : mkvmerge recalcule certains horodatages (TrueHD : paquets de 1/1200 s,
+                        # arrondis à la ms) ; contenu et ordre des paquets restent comparés à l'identique. Vidéo : exact.
+TYPES = {"video": "image", "audio": "son", "subtitle": "sous-titres"}
+
+
+def _framemd5(fichier: Path, sortie: Path, masques: dict, delai: float) -> dict:
+    """Empreinte de chaque paquet, piste par piste : {"types": {piste: type}, "tb": {piste: (num, den)},
+    "paquets": {piste: [(pts, taille, empreinte), …]}}. L'entrelacement des pistes n'est pas gardé : il change au
+    remultiplexage sans que l'image ou le son change ; dts et durée de paquet aussi."""
     lancer(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(fichier), "-map", "0:V",
             "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-bsf:v", FILTRE_IMAGES, "-f", "framemd5", str(sortie)],
            masques=masques, delai=delai)
-    # On garde piste, pts, taille et empreinte : dts et durée de paquet se recalculent au remultiplexage
-    # (durée par défaut arrondie à la ms par Matroska) sans que l'image ou le son change.
-    lignes = []
+    types: dict[str, str] = {}
+    tb: dict[str, tuple[int, int]] = {}
+    paquets: dict[str, list[tuple[int, int, str]]] = {}
     for ligne in sortie.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not ligne.strip() or ligne.startswith("#"):
+        brut = ligne.strip()
+        if not brut:
             continue
-        champs = [c.strip() for c in ligne.split(",")]
-        lignes.append(",".join((champs[0], champs[2], champs[4], champs[5])) if len(champs) >= 6 else ligne)
-    return lignes
+        if brut.startswith("#"):
+            cle, _, val = brut[1:].partition(":")
+            mots = cle.split()
+            if len(mots) == 2 and mots[0] in ("media_type", "tb"):
+                if mots[0] == "media_type":
+                    types[mots[1]] = val.strip()
+                else:
+                    try:
+                        num, den = (int(x) for x in val.strip().split("/"))
+                        tb[mots[1]] = (num, den)
+                    except ValueError:
+                        pass
+            continue
+        champs = [c.strip() for c in brut.split(",")]
+        if len(champs) < 6:
+            continue
+        try:
+            paquets.setdefault(champs[0], []).append((int(champs[2]), int(champs[4]), champs[5]))
+        except ValueError:
+            paquets.setdefault(champs[0], []).append((0, -1, brut))
+    return {"types": types, "tb": tb, "paquets": paquets}
+
+
+def _comparer_empreintes(origine: dict, sortie: dict) -> str | None:
+    """None si chaque piste a les mêmes paquets, dans le même ordre, de même taille et de même empreinte, aux mêmes
+    horodatages (tolérance de TOLERANCE_PTS_MS pour le son et les sous-titres). Sinon la première différence, en clair."""
+    if sorted(origine["paquets"]) != sorted(sortie["paquets"]):
+        return f"{len(origine['paquets'])} pistes lues dans l'original, {len(sortie['paquets'])} dans la sortie"
+    for piste in sorted(origine["paquets"], key=lambda x: int(x) if x.isdigit() else 999):
+        genre = origine["types"].get(piste, "")
+        nom = f"piste {piste} ({TYPES.get(genre, genre or 'inconnue')})"
+        if sortie["types"].get(piste) != origine["types"].get(piste):
+            return f"{nom} : type différent dans la sortie"
+        a, b = origine["paquets"][piste], sortie["paquets"][piste]
+        if len(a) != len(b):
+            return f"{nom} : {len(a)} paquets dans l'original, {len(b)} dans la sortie"
+        num, den = origine["tb"].get(piste, (1, 1000))
+        tolerance = 0 if genre == "video" else max(1, round(TOLERANCE_PTS_MS * den / (1000 * num)))
+        for n, (x, y) in enumerate(zip(a, b), start=1):
+            if x[1:] != y[1:]:
+                return f"{nom} : paquet {n} au contenu différent"
+            if abs(x[0] - y[0]) > tolerance:
+                ecart_ms = abs(x[0] - y[0]) * num * 1000 / den
+                return f"{nom} : paquet {n} décalé de {ecart_ms:g} ms"
+    return None
 
 
 def _resume_dv(rpu: Path, masques: dict) -> tuple[list[str], int | None]:
@@ -338,9 +389,11 @@ def corriger(film_row, films_root: Path, base, plex, cid: int, etape=lambda nom:
             raise EchecCorrection("Contrôle rouge : métadonnées Dolby Vision différentes en dehors de la zone utile.")
         noter("empreintes des images")
         empreintes = _framemd5(film, travail / "origine.framemd5", masques, delai)
-        if empreintes != _framemd5(sortie, travail / "sortie.framemd5", masques, delai):
-            raise EchecCorrection("Contrôle rouge : les images ou le son diffèrent de l'original.")
-        nb_images = sum(1 for ligne in empreintes if ligne.split(",", 1)[0].strip() == "0")
+        ecart = _comparer_empreintes(empreintes, _framemd5(sortie, travail / "sortie.framemd5", masques, delai))
+        if ecart:
+            journal.warning("Correction %s : empreintes différentes, %s.", cid, ecart)
+            raise EchecCorrection(f"Contrôle rouge : les images ou le son diffèrent de l'original ({ecart}).")
+        nb_images = len(empreintes["paquets"].get("0", []))
         if images_rpu is None or images_rpu != nb_images:
             raise EchecCorrection(f"{images_rpu} métadonnées Dolby Vision pour {nb_images} images : refusé.")
 

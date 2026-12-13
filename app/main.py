@@ -93,6 +93,9 @@ async def cycle(app: FastAPI):
         journal.warning("%d analyse(s) interrompue(s) remise(s) en file", remises)
     for message in correction.reprendre(base, cfg.films_root):   # correction interrompue : terminée ou annulée
         journal.warning("reprise : %s", message)
+    rattrapes = base.rattrapage_0_5_1()            # 0.5.1, une seule fois : faux contrôles rouges remis « à corriger »
+    if rattrapes:
+        journal.warning("%d film(s) refusé(s) à tort par le contrôle des empreintes remis « à corriger »", rattrapes)
     moteur = Moteur(base, cfg)
     plex = ETAT.get("plex") or Plex(cfg.plex_url, cfg.plex_jeton)       # les tests y mettent un faux Plex
     atelier = correction.Atelier(base, cfg, plex, moteur.verrou_lourd,

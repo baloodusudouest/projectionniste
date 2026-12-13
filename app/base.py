@@ -118,6 +118,9 @@ def maintenant() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+RAISONS_RATTRAPAGE_0_5_1 = ("Contrôle rouge : les images ou le son diffèrent de l'original.",)
+
+
 class Base:
     def __init__(self, chemin: Path):
         self.chemin = Path(chemin)
@@ -180,6 +183,28 @@ class Base:
             if ancienne != version or ligne is None:
                 c.execute("INSERT INTO meta (cle, valeur) VALUES ('version_regles', ?) "
                           "ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur", (str(version),))
+        return n
+
+    def rattrapage_0_5_1(self) -> int:
+        """Une seule fois, au premier démarrage de la 0.5.1 : les films refusés par le faux contrôle des empreintes
+        (0.2.0 à 0.5.0, pistes TrueHD) ou arrêtés en pleine correction redeviennent « à corriger » ; rien n'avait été
+        remplacé. Rend le nombre de films remis. Un « échec de correction » n'a sinon aucun chemin de retour."""
+        with self.transaction() as c:
+            if c.execute("SELECT 1 FROM meta WHERE cle = 'rattrapage_0_5_1'").fetchone():
+                return 0
+            n = 0
+            for f in c.execute("SELECT id, raisons FROM films WHERE etat = 'echec_correction'").fetchall():
+                try:
+                    raisons = json.loads(f["raisons"] or "[]")
+                except ValueError:
+                    raisons = []
+                premiere = str(raisons[0]) if raisons else ""
+                if premiere in RAISONS_RATTRAPAGE_0_5_1 or premiere.startswith("Appli arrêtée pendant la correction"):
+                    c.execute("UPDATE films SET etat = 'a_corriger', raisons = ? WHERE id = ?",
+                              (json.dumps(["Remis « à corriger » par la 0.5.1 : le refus précédent venait d'un défaut du "
+                                           "contrôle, rien n'avait été remplacé."], ensure_ascii=False), f["id"]))
+                    n += 1
+            c.execute("INSERT INTO meta (cle, valeur) VALUES ('rattrapage_0_5_1', ?)", (str(n),))
         return n
 
     # ---------------------------------------------------------------- parcours

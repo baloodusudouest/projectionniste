@@ -38,20 +38,29 @@ class FauxPlex:
         return True, "Répond."
 
 
-def film_complet(fab: Fabrique, chemin: Path) -> Path:
-    """Film DV 8.1 recadré à zone utile fausse, avec une piste son, des sous-titres et un chapitre."""
+def film_complet(fab: Fabrique, chemin: Path, truehd: bool = False) -> Path:
+    """Film DV 8.1 recadré à zone utile fausse, avec une piste son, des sous-titres et un chapitre.
+    truehd=True : une piste TrueHD en plus (paquets de 1/1200 s), comme les vrais Remux : mkvmerge en recalcule les
+    horodatages au remultiplexage (écart d'1 ms sur certains paquets, contenu identique) et l'entrelacement change."""
     tmp = chemin.parent / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     video = fab.film(tmp / "video.mkv", 640, 268, l5=[(37, 37), (0, 0)])
     son = tmp / "son.mka"
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
                     "-c:a", "aac", str(son)], check=True)
+    sons = [str(son)]
+    if truehd:
+        thd = tmp / "son-truehd.mka"
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "sine=frequency=660:duration=1:sample_rate=48000", "-ac", "2", "-c:a", "truehd", "-strict", "-2",
+                        str(thd)], check=True)
+        sons += ["--language", "0:en", str(thd)]
     srt = tmp / "st.srt"
     srt.write_text("1\n00:00:00,000 --> 00:00:00,800\nBonjour\n", encoding="utf-8")
     chap = tmp / "chap.txt"
     chap.write_text("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Début\n", encoding="utf-8")
     subprocess.run(["mkvmerge", "-q", "-o", str(chemin), "--language", "0:en", "--track-name", "0:Vidéo", str(video),
-                    "--language", "0:fr", str(son), "--language", "0:fr", "--forced-display-flag", "0:yes", str(srt),
+                    "--language", "0:fr", *sons, "--language", "0:fr", "--forced-display-flag", "0:yes", str(srt),
                     "--chapters", str(chap)], check=True)
     for f in tmp.iterdir():
         f.unlink()
@@ -164,6 +173,25 @@ def test_refus_et_echecs_laissent_l_original(installation, monkeypatch, cas):
     assert not corbeille.exists() or not any(p.is_file() for p in corbeille.rglob("*"))
     assert i["base"].film(1)["etat"] == "echec_correction"
     assert not (i["racine"] / ".projectionniste").exists() or list((i["racine"] / ".projectionniste").iterdir()) == []
+
+
+def test_correction_avec_truehd(tmp_path):
+    """0.5.1 : sur les vrais films (TrueHD), le contrôle des empreintes refusait tout alors que rien n'avait changé."""
+    fab = Fabrique(tmp_path / "fabrique")
+    racine = tmp_path / "films"
+    film = film_complet(fab, racine / "Film témoin (2030)" / "Film témoin (2030) Remux-2160p.mkv", truehd=True)
+    (racine / "#recycle").mkdir()
+    base = Base(tmp_path / "donnees" / "p.db")
+    st = film.stat()
+    base.synchroniser({str(film): (st.st_size, st.st_mtime_ns, "Film témoin (2030)")})
+    with base.transaction() as c:
+        c.execute("UPDATE films SET etat = 'a_corriger'")
+    ligne = base.film(1)
+    cid = base.ouvrir_correction(ligne)
+    r = correction.corriger(ligne, racine, base, FauxPlex(), cid)
+    assert r["ok"] is True and r["etat"] == "corrige", r
+    info = json.loads(subprocess.run(["mkvmerge", "-J", str(film)], capture_output=True, text=True).stdout)
+    assert [t["codec"] for t in info["tracks"] if t["type"] == "audio"][1].startswith("TrueHD")
 
 
 def test_controle_rouge_laisse_l_original(installation, monkeypatch):
