@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import { api } from '$lib/api.js'
   import { Button } from '$lib/components/ui/button/index.js'
+  import Repliable from '$lib/components/Repliable.svelte'
   import { dateCourte, nombre, pluriel } from '$lib/format.js'
 
   let { lectureSeule = false, ondeconnecte = () => {} } = $props()
@@ -106,8 +107,11 @@
     <div class="mt-4">
       {#if liste.length === 0}
         <p class="rounded-xl border p-4 text-sm text-muted-foreground">Rien ici.</p>
-      {:else if ouvert === 'equipes'}
-        <ul class="flex flex-col divide-y overflow-hidden rounded-2xl border bg-card" aria-label="Équipes proposées">
+      {:else}
+        {#key ouvert}
+        <Repliable titre={TUILES.find((t) => t.id === ouvert)?.nom ?? ''} nombre={liste.length}>
+        {#if ouvert === 'equipes'}
+        <ul class="flex flex-col divide-y overflow-hidden rounded-2xl" aria-label="Équipes proposées">
           {#each liste as e (e.equipe)}
             <li class="flex min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div class="min-w-0">
@@ -120,8 +124,8 @@
             </li>
           {/each}
         </ul>
-      {:else if ouvert === 'stock'}
-        <ul class="flex flex-col divide-y overflow-hidden rounded-2xl border bg-card" aria-label="Films du stock en VFQ">
+        {:else if ouvert === 'stock'}
+        <ul class="flex flex-col divide-y overflow-hidden rounded-2xl" aria-label="Films du stock en VFQ">
           {#each liste as f (f.id)}
             <li class="flex min-w-0 flex-col gap-1 px-4 py-3">
               <p class="break-words font-medium">{f.titre}</p>
@@ -130,8 +134,8 @@
             </li>
           {/each}
         </ul>
-      {:else}
-        <ul class="flex flex-col divide-y overflow-hidden rounded-2xl border bg-card" aria-label="Contrôles d'import">
+        {:else}
+        <ul class="flex flex-col divide-y overflow-hidden rounded-2xl" aria-label="Contrôles d'import">
           {#each liste as c (c.id)}
             <li class="flex min-w-0 flex-col gap-1 px-4 py-3">
               <div class="flex min-w-0 items-start justify-between gap-3">
@@ -143,6 +147,9 @@
             </li>
           {/each}
         </ul>
+        {/if}
+        </Repliable>
+        {/key}
       {/if}
     </div>
   {/if}

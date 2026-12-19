@@ -2,6 +2,8 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.6.0 (19 décembre 2026)** : listes repliables (socle 0.15.0). `Repliable.svelte` copié du socle (ne pas le modifier ici) ; la file de corrections, la liste de la tuile Langue, le journal des corrections et les différences de sauvegarde y vivent (replié au-delà de 5 éléments, aucune mémoire). Détail dans `CHANGELOG.md`. **Jamais essayé sur la vraie installation** : l'affichage sur PC et iPhone réels.
+>
 > **0.5.2 (13 décembre 2026)** : tolérance du son et des sous-titres à 5 ms (2 ms constatés sur *Last Action Hero* et *The Mandalorian and Grogu*), la raison donne l'écart le plus grand ; rattrapage unique des films refusés à 2–5 ms et des corrections arrêtées. **Jamais essayé sur la vraie installation.**
 >
 > **0.5.1 (13 décembre 2026)** : correctif du faux « Contrôle rouge : les images ou le son diffèrent » qui refusait tous les vrais films (pistes TrueHD : horodatages recalculés à 1 ms près par mkvmerge, entrelacement changé). Comparaison des empreintes piste par piste, raison précise (piste, paquet) ; rattrapage unique des films refusés à tort. **Jamais essayé sur la vraie installation.**

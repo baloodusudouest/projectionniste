@@ -408,3 +408,33 @@ def test_reglages_interrupteur_correction_automatique(navigateur, adresse, taill
     assert main.ETAT["reglages"].get("corriger_auto") is False
     assert erreurs == []
     page.close()
+
+
+@pytest.mark.parametrize("taille", TAILLES)
+def test_file_de_plus_de_cinq_films_repliee_puis_ouverte(navigateur, adresse, taille):
+    """Socle 0.15.0 : la file de corrections de plus de 5 films part repliée (nombre visible) et s'ouvre au clic."""
+    from app import main
+    base = main.ETAT["base"]
+    films = base._lire("SELECT * FROM films WHERE titre LIKE 'Film de remplissage%' ORDER BY id LIMIT 6")
+    assert len(films) == 6
+    for f in films:
+        base.file_ajouter(f, "auto")
+    try:
+        page, erreurs = ouvrir(navigateur, adresse, taille)
+        corrections = page.get_by_role("region", name="Corrections")
+        en_tete = corrections.locator("details[data-repliable] > summary", has_text="File d'attente")
+        en_tete.wait_for()
+        bloc = en_tete.locator("xpath=..")
+        assert en_tete.locator("span.tabular-nums").inner_text() == "6"
+        assert bloc.get_attribute("open") is None                 # plus de 5 : repliée au départ
+        assert not corrections.locator("ol[aria-label='File de corrections']").is_visible()
+        en_tete.click()
+        file = corrections.get_by_role("list", name="File de corrections")
+        file.wait_for()
+        assert file.locator("> li").count() == 6
+        sans_debordement(page)
+        assert erreurs == []
+        page.close()
+    finally:
+        for f in films:
+            base.file_retirer(f["id"])

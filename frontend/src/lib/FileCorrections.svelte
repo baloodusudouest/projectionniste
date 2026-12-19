@@ -6,6 +6,7 @@
   import { Button } from '$lib/components/ui/button/index.js'
   import { nombre, pluriel } from '$lib/format.js'
   import ToutAjouter from '$lib/ToutAjouter.svelte'
+  import Repliable from '$lib/components/Repliable.svelte'
 
   let { corrections, relire = () => {}, ondeconnecte = () => {} } = $props()
 
@@ -35,10 +36,8 @@
   {/if}
   {#if file.films.length}
     <div class="flex min-w-0 flex-col gap-2">
-      <h3 class="text-sm font-semibold">
-        File d'attente : {nombre(file.films.length)} {pluriel(file.films.length, 'film', 'films')}, un par un dans l'ordre
-      </h3>
-      <ol class="flex flex-col divide-y rounded-xl border" aria-label="File de corrections">
+      <Repliable titre="File d'attente" sousTitre="{nombre(file.films.length)} {pluriel(file.films.length, 'film', 'films')}, un par un dans l'ordre" nombre={file.films.length}>
+      <ol class="flex flex-col divide-y" aria-label="File de corrections">
         {#each file.films as f (f.film_id)}
           <li class="flex min-w-0 items-center justify-between gap-3 py-1 pl-3 pr-1">
             <span class="flex min-w-0 items-baseline gap-2">
@@ -55,6 +54,7 @@
           </li>
         {/each}
       </ol>
+      </Repliable>
     </div>
   {/if}
   {#if file.sortis?.length}

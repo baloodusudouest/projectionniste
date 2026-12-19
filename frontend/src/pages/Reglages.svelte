@@ -10,6 +10,7 @@
   import { Button } from '$lib/components/ui/button/index.js'
   import { dateCourte, nombre } from '$lib/format.js'
   import ToutAjouter from '$lib/ToutAjouter.svelte'
+  import Repliable from '$lib/components/Repliable.svelte'
 
   let { session, deconnecter } = $props()
 
@@ -245,12 +246,15 @@
     {/if}
   </section>
 
-  <section class="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Journal des corrections">
-    <h2 class="text-lg font-semibold">Journal des corrections</h2>
+  <section class="flex min-w-0 flex-col gap-3 md:col-span-2" aria-label="Journal des corrections">
     {#if !journal || journal.corrections.length === 0}
-      <p class="text-sm text-muted-foreground">Aucune correction pour l'instant.</p>
+      <div class="rounded-2xl border bg-card p-5">
+        <h2 class="text-lg font-semibold">Journal des corrections</h2>
+        <p class="mt-3 text-sm text-muted-foreground">Aucune correction pour l'instant.</p>
+      </div>
     {:else}
-      <ul class="flex flex-col divide-y rounded-xl border" aria-label="Corrections">
+      <Repliable titre="Journal des corrections" nombre={journal.corrections.length}>
+      <ul class="flex flex-col divide-y" aria-label="Corrections">
         {#each journal.corrections as c (c.id)}
           <li class="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-sm">
             <span class="break-words font-medium">{c.titre}</span>
@@ -262,6 +266,7 @@
           </li>
         {/each}
       </ul>
+      </Repliable>
     {/if}
   </section>
 
@@ -311,7 +316,8 @@
         {#if apercu.differences.length === 0}
           <p class="text-sm text-muted-foreground">Rien ne diffère des réglages actuels.</p>
         {:else}
-          <ul class="flex flex-col divide-y rounded-xl border" aria-label="Différences">
+          <Repliable titre="Différences" nombre={apercu.differences.length}>
+          <ul class="flex flex-col divide-y" aria-label="Différences">
             {#each apercu.differences as d}
               <li class="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-sm">
                 <span class="font-medium">{nom(d.cle)}</span>
@@ -321,6 +327,7 @@
               </li>
             {/each}
           </ul>
+          </Repliable>
           {#if confirmer}
             <div class="flex flex-wrap items-center gap-2" role="group" aria-label="Confirmer la restauration">
               <span class="text-sm">Remplacer {apercu.differences.length} réglage{apercu.differences.length > 1 ? 's' : ''} ?</span>

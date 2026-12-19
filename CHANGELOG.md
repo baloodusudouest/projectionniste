@@ -1,5 +1,15 @@
 # Journal des versions
 
+## 0.6.0 — 19 décembre 2026 (listes repliables)
+- Composant commun `Repliable` (socle 0.15.0, `frontend/src/lib/components/Repliable.svelte`, copie du socle) : les listes de l'appli sont dans un bloc repliable, **ouvert au départ jusqu'à 5 éléments, replié au-delà**, sans mémoire de l'état (choix de Julien du 19/12/2026). Aucun autre comportement, texte ou donnée ne change. Aucun import adapté : `$lib`, `cn` et lucide existent ici.
+- Listes passées dans `Repliable` (écran › liste) :
+  - Salle › File d'attente des corrections (le titre « File d'attente : n films… » devient l'en-tête du bloc).
+  - À traiter › Langue : la liste de la tuile choisie (VFQ écartés, À regarder, VFQ dans le stock, Équipes à exclure), un bloc par tuile.
+  - Réglages › Journal des corrections ; Réglages › Différences avec la sauvegarde.
+- Laissées telles quelles : navigation ; grilles de tuiles (Salle, À traiter, Connexion) ; la liste des films de la Salle (liste principale de l'écran, déjà paginée par « Afficher plus ») ; « Sortis de la file » (3 lignes au plus) ; raisons d'un refus de correction (puces de la fiche) ; outils de l'image (liste de définitions fixe) ; `<select>` ; `Services.svelte` et `FicheService.svelte` (copies du socle, ne pas modifier ici).
+- Tests : `test_file_de_plus_de_cinq_films_repliee_puis_ouverte` (PC et iPhone : six films en file, le bloc part replié avec son nombre, s'ouvre au clic).
+- **Jamais essayé sur la vraie installation** : l'affichage sur PC et iPhone réels.
+
 ## 0.5.2 — 13 décembre 2026 (tolérance du son à 5 ms, écart le plus grand dans la raison)
 - **Constat sur l'installation (0.5.1)** : *Last Action Hero* (Bluray, piste 1) et *The Mandalorian and Grogu* (WEB-DL, piste 3) refusés pour un paquet de son « décalé de 2 ms » ; la tolérance de la 0.5.1 était 1 ms.
 - **Mesure** : mkvmerge réarrondit les horodatages du son au remultiplexage, contenu intact ; selon le format (TrueHD, AAC, DTS) et l'outil qui a fabriqué l'original, 0 à 2 ms d'écart, sans dérive au fil du film. Le contenu et l'ordre des paquets restent identiques.
