@@ -12,10 +12,10 @@
   // ondeconnecte() : appelé sur une réponse 401 (retour à l'écran du mot de passe).
   import { onMount, tick } from 'svelte'
   import FicheService from './FicheService.svelte'
+  import { Button } from '$lib/components/ui/button/index.js'
 
   let {
     titre = 'Connexion',
-    etiquette = '',
     ongeste = null,
     lectureSeule = false,
     ondeconnecte = null,
@@ -34,7 +34,7 @@
   const services = $derived(reponse?.services ?? [])
   const enTuiles = $derived(services.length > seuil)
   const choisi = $derived(services.find((s) => s.id === ouvert) ?? null)
-  const MOTS = { repond: 'Répond', ne_repond_pas: 'Ne répond pas', relie: 'Relié', pas_relie: 'Pas relié' }
+  const MOTS = { repond: 'Répond', ne_repond_pas: 'Ne répond pas', relie: 'Relié', pas_relie: 'Pas relié', importe: 'Importé', vide: 'Rien d’importé' }
 
   async function appel(methode, chemin) {
     const r = await fetch(chemin, { method: methode, credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -105,7 +105,7 @@
   }
 
   const voyant = (etat) =>
-    etat === 'repond' ? 'bg-primary' : etat === 'ne_repond_pas' ? 'bg-destructive' : etat === 'relie' ? 'bg-muted-foreground' : 'border-2 border-muted-foreground'
+    etat === 'repond' || etat === 'importe' ? 'bg-primary' : etat === 'ne_repond_pas' ? 'bg-destructive' : etat === 'relie' ? 'bg-muted-foreground' : 'border-2 border-muted-foreground'
 
   onMount(lire)
 </script>
@@ -113,14 +113,13 @@
 <svelte:window onkeydown={clavier} />
 
 <header class="mb-5">
-  {#if etiquette}<p class="etiquette">{etiquette}</p>{/if}
   <h1 class="titre">{titre}</h1>
 </header>
 
-{#if erreur}<p class="mb-3 text-sm text-destructive" role="alert">{erreur}</p>{/if}
+{#if erreur}<p class="mb-3 text-secondaire text-destructive" role="alert">{erreur}</p>{/if}
 
 {#if reponse && !services.length}
-  <p class="text-sm text-muted-foreground">Cette appli ne dépend d'aucun service extérieur.</p>
+  <p class="text-secondaire text-muted-foreground">Cette appli ne dépend d'aucun service extérieur.</p>
 {:else if !enTuiles}
   <ul class="grid gap-3 sm:grid-cols-2" aria-label="Services">
     {#each services as s (s.id)}
@@ -134,20 +133,20 @@
   <ul class="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Services">
     {#each services as s (s.id)}
       <li>
-        <button
-          type="button"
+        <Button
+          variant="outline"
           id={'tuile-' + s.id}
           aria-expanded={ouvert === s.id}
           aria-controls="fiche-ouverte"
           onclick={() => basculer(s.id)}
-          class="flex min-h-24 w-full flex-col gap-1.5 rounded-2xl border bg-card p-4 text-left transition-colors hover:border-primary aria-expanded:border-primary aria-expanded:ring-1 aria-expanded:ring-primary"
+          class="h-auto min-h-24 w-full flex-col items-start justify-start gap-1.5 rounded-2xl bg-card p-4 text-left font-normal whitespace-normal hover:bg-card aria-expanded:ring-1 aria-expanded:ring-primary"
         >
           <span class="flex items-center gap-2">
             <span aria-hidden="true" class="size-2.5 shrink-0 rounded-full {voyant(s.etat)}"></span>
             <span class="font-medium leading-tight">{s.nom}</span>
           </span>
-          <span class="text-sm {s.etat === 'ne_repond_pas' ? 'text-destructive' : 'text-muted-foreground'}">{MOTS[s.etat] ?? s.etat}</span>
-        </button>
+          <span class="text-secondaire {s.etat === 'ne_repond_pas' ? 'text-destructive' : 'text-muted-foreground'}">{MOTS[s.etat] ?? s.etat}</span>
+        </Button>
       </li>
     {/each}
   </ul>
@@ -157,7 +156,7 @@
                     message={messages[choisi.id] || ''} annonce={annonces[choisi.id] || ''} onverifier={verifier} ongeste={ongeste ? geste : null} />
     </div>
   {:else}
-    <p class="mt-4 text-sm text-muted-foreground">Touche un service pour voir ce que l'appli y lit et y écrit.</p>
+    <p class="mt-4 text-secondaire text-muted-foreground">Touche un service pour voir ce que l'appli y lit et y écrit.</p>
   {/if}
 {/if}
-<!-- empreinte: 33c19cc20d1f329f -->
+<!-- empreinte: d681c866317d41f6 -->

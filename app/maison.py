@@ -1,7 +1,9 @@
 """Module commun des applis maison — contrat 4 (13/12/2026 ; contrat 1 : variables communes, contrat 2 : réglages et
 sauvegarde, contrat 3 : fiches « Connexion » communes, /api/maison/services, contrat 4 : nombres « À traiter » lus
-par l'Anneau, /api/maison/a-traiter), socle 0.12.0 (voir VERSION_SOCLE ;
-0.11.0 : guide facultatif d'une fiche — réglages lus, « Allumer normalement », « En cas de problème », installation).
+par l'Anneau, /api/maison/a-traiter), socle 0.17.0 (voir VERSION_SOCLE ;
+0.11.0 : guide facultatif d'une fiche — réglages lus, « Allumer normalement », « En cas de problème », installation ;
+0.17.0 : réglages secrets jamais renvoyés (Reglages(secrets=…), vue(), ValeurRefusee), lire_changelog, état « ok »
+d'une copie réussie relue sur disque au démarrage).
 
 Fichier de référence : baloodusudouest/socle, app/maison.py. Il est copié TEL QUEL dans chaque appli
 (tools/diffuser_maison.py) ; ne jamais le modifier ailleurs que dans le socle. La dernière ligne porte une
@@ -72,7 +74,7 @@ from pathlib import Path
 
 CONTRAT = 3                   # contrat des fiches « Connexion » (lu par l'Anneau : ne pas changer pour le contrat 4)
 CONTRAT_A_TRAITER = 1         # 0.12.0 : forme de /api/maison/a-traiter (contrat 4)
-VERSION_SOCLE = "0.12.0"      # version du socle d'où vient ce fichier (publiée dans /health : version_socle)
+VERSION_SOCLE = "0.17.1"      # version du socle d'où vient ce fichier (publiée dans /health : version_socle) ; écrite par tools/diffuser_maison.py
 VRAI = {"oui", "1", "true", "yes", "vrai"}
 FAUX = {"non", "0", "false", "no", "faux"}
 
@@ -339,6 +341,36 @@ def _meme_type(valeur, modele):
     return "" if valeur is None else str(valeur)
 
 
+MASQUES = ("•", "…", "...", "●")   # un texte qui commence ainsi est un masque d'affichage, jamais une vraie valeur
+FIN_SECRET = 4                 # nombre de caractères de fin montrés d'un réglage secret
+FIN_SECRET_MIN = 16            # en dessous de cette longueur, aucune fin n'est montrée (elle dirait trop de la valeur)
+_INVISIBLES = "\u200b\u200c\u200d\u2060\ufeff\u00a0"      # espaces de largeur nulle, insécable : ne cachent pas un masque
+
+
+class ValeurRefusee(ValueError):
+    """Valeur refusée pour un réglage ; `champ` dit lequel (l'écran la montre sous le champ)."""
+
+    def __init__(self, champ: str, message: str):
+        super().__init__(message)
+        self.champ = champ
+
+
+class ValeurChangee(Exception):
+    """`Reglages.changer_si` : la valeur actuelle n'est plus celle qu'on attendait (ou il n'y a rien à vérifier)."""
+
+
+def ressemble_a_un_masque(valeur, fin: str = "") -> bool:
+    """Vrai pour un texte qui commence par un signe de masque (« •••• », « …abcd », « ...abcd », « ●●●● »), même précédé
+    d'espaces ou d'espaces de largeur nulle, ou qui contient la fin actuelle (`fin`) précédée d'un de ces signes
+    (« Réglé (…abcd) » recopié tel quel) : à refuser, ce n'est jamais une vraie valeur."""
+    if not isinstance(valeur, str):
+        return False
+    debut = valeur.lstrip(" \t\r\n" + _INVISIBLES)
+    if debut.startswith(MASQUES):
+        return True
+    return bool(fin) and any(signe + fin in valeur for signe in MASQUES)
+
+
 class Reglages:
     """Réglages d'usage d'une appli, gardés dans un fichier JSON de son dossier de données.
 
@@ -346,11 +378,19 @@ class Reglages:
     variables : {clé: NOM_DE_VARIABLE} — au premier démarrage, une clé absente du fichier prend la valeur de sa
                 variable si elle est posée (reprise depuis la stack), sinon la valeur par défaut. Ensuite la variable
                 n'est plus lue : le réglage se change dans l'écran Réglages.
+    secrets   : (0.17.0) clés de réglage secrètes (texte), une adresse de webhook par exemple. `vue()` ne rend jamais
+                leur valeur, seulement {"regle": bool, "fin": "quatre derniers caractères"} ; `changer` : une chaîne
+                vide ne change rien, `None` efface, un masque (« •••• », « …abcd ») est refusé. Une clé secrète dont le
+                nom ne ressemble pas à un secret (maison.est_secret) doit aussi être dans les `exclus` de la sauvegarde.
     """
 
-    def __init__(self, chemin: str | Path, defauts: dict, variables: dict | None = None):
+    def __init__(self, chemin: str | Path, defauts: dict, variables: dict | None = None, secrets=()):
         self.chemin = Path(chemin)
         self.defauts = dict(defauts)
+        self.secrets = tuple(secrets)
+        for k in self.secrets:
+            if not isinstance(self.defauts.get(k), str):
+                raise ValueError(f"le réglage secret « {k} » doit exister, avec un texte par défaut")
         self._verrou = threading.Lock()
         self.repris: list[str] = []          # clés reprises d'une variable à ce démarrage (pour le journal)
         donnees: dict = {}
@@ -395,21 +435,83 @@ class Reglages:
         os.replace(tmp, self.chemin)
 
     def tout(self) -> dict:
+        """Toutes les valeurs, secrets compris : pour le code de l'appli, JAMAIS pour une réponse d'API (voir vue)."""
         with self._verrou:
             return json.loads(json.dumps(self._donnees))
+
+    def publics(self) -> dict:
+        """0.17.0 : les valeurs SANS les secrets déclarés : ce qui peut entrer dans une sauvegarde ou une comparaison de
+        restauration, quel que soit le nom de la clé (maison.est_secret ne voit que les noms qui ressemblent à un secret)."""
+        sortie = self.tout()
+        for k in self.secrets:
+            sortie.pop(k, None)
+        return sortie
+
+    def vue(self) -> dict:
+        """Ce que l'API rend : comme tout(), mais chaque secret devient {"regle": bool, "fin": "…"} (fin vide si
+        non réglé ou si la valeur est trop courte pour qu'une fin ne la livre pas)."""
+        sortie = self.tout()
+        for k in self.secrets:
+            v = sortie.get(k) or ""
+            sortie[k] = {"regle": bool(v), "fin": v[-FIN_SECRET:] if len(v) >= FIN_SECRET_MIN else ""}
+        return sortie
 
     def get(self, k: str):
         with self._verrou:
             return json.loads(json.dumps(self._donnees[k]))
 
-    def changer(self, valeurs: dict) -> dict:
-        """Change les clés connues (les autres sont ignorées) ; ValueError si une valeur n'a pas le bon type."""
+    def _preparer(self, valeurs: dict) -> dict:
+        """Valeurs vérifiées et converties (appelée sous le verrou : le masque se compare à la valeur actuelle)."""
         propres = {}
         for k, v in (valeurs or {}).items():
-            if k in self.defauts:
+            if k not in self.defauts:
+                continue
+            if k in self.secrets:
+                if v is None:
+                    propres[k] = ""
+                    continue
+                if not isinstance(v, str):                     # ni booléen, ni nombre, ni liste pour un secret texte
+                    raise ValeurRefusee(k, "texte attendu")
+                v = v.strip()
+                if not v.strip(_INVISIBLES):
+                    continue                                     # vide : aucun changement
+                actuel = self._donnees.get(k) or ""
+                fin = actuel[-FIN_SECRET:] if len(actuel) >= FIN_SECRET_MIN else ""
+                if ressemble_a_un_masque(v, fin):
+                    raise ValeurRefusee(k, "ce texte est le masque affiché, pas la valeur : saisis la nouvelle valeur "
+                                           "en entier, ou laisse le champ vide pour ne rien changer")
+            try:
                 propres[k] = _meme_type(v, self.defauts[k])
+            except ValueError as exc:      # un TypeError (None pour un entier…) repart tel quel : les routes l'attrapent aussi
+                raise ValeurRefusee(k, str(exc)) from exc
+        return propres
+
+    def changer_avec_avant(self, valeurs: dict) -> tuple[dict, dict]:
+        """Comme changer, mais rend (valeurs d'avant, valeurs d'après) lues sous le même verrou : le journal n'écrit
+        jamais un « avant » que quelqu'un d'autre a changé entre-temps."""
         with self._verrou:
+            propres = self._preparer(valeurs)
+            avant = json.loads(json.dumps(self._donnees))
             self._donnees.update(propres)
+            self._ecrire()
+            return avant, json.loads(json.dumps(self._donnees))
+
+    def changer(self, valeurs: dict) -> dict:
+        """Change les clés connues (les autres sont ignorées) ; ValueError (ValeurRefusee, avec le champ) si une valeur
+        n'a pas le bon type. Secret : "" ou absent = aucun changement, None = effacer, masque = refusé (voir
+        ressemble_a_un_masque), booléen ou nombre = refusé."""
+        return self.changer_avec_avant(valeurs)[1]
+
+    def changer_si(self, attendu: dict, nouveau: dict) -> dict:
+        """Remplace par `nouveau` SEULEMENT si les clés de `attendu` ont encore ces valeurs ; la vérification et l'écriture
+        se font sous le même verrou (rien ne peut s'intercaler). ValeurChangee si une valeur a bougé, ou si `attendu`
+        est vide (rien à vérifier : on ne remet rien)."""
+        if not attendu:
+            raise ValeurChangee("rien à vérifier")
+        with self._verrou:
+            if any(self._donnees.get(k) != v for k, v in attendu.items()):
+                raise ValeurChangee("la valeur a changé")
+            self._donnees.update(self._preparer(nouveau))
             self._ecrire()
             return json.loads(json.dumps(self._donnees))
 
@@ -482,9 +584,14 @@ _SECRETS_DANS_TEXTE = (
     (re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s/@'\"<>]+@[^\s'\"<>]*", re.I), "…"),
     # « Bearer xxx », « Basic xxx » (en-tête Authorization recopié dans une erreur)
     (re.compile(r"\b(bearer|basic)\s+[^\s'\",;]+", re.I), r"\1 …"),
+    # 0.17.0 : forme d'un dictionnaire ou d'un JSON recopié dans une erreur : 'api_key': 'xxx', "webhook": "xxx"
+    (re.compile(r"""(["'])([a-z0-9_\-]*(?:token|jeton|password|passwd|pwd|mdp|secret|api[_\-]?key|apikey|key|cle|auth|"""
+                r"""signature|sig|session|cookie|webhook)[a-z0-9_\-]*)\1(\s*:\s*)(["'])[^"']*\4""", re.I), r"\1\2\1\3\4…\4"),
+    # 0.17.0 : adresse de webhook (le secret est dans le chemin) : /webhook/xxx, /hooks/xxx
+    (re.compile(r"(/(?:webhooks?|hooks?)/)[^\s'\"<>?#]+", re.I), r"\1…"),
     # « token=xxx », « api_key: xxx », « password=xxx »… (le nom reste, la valeur part)
     (re.compile(r"\b([a-z0-9_\-]*(?:token|jeton|password|passwd|pwd|mdp|secret|api[_\-]?key|apikey|key|cle|auth|"
-                r"signature|sig|session|cookie)[a-z0-9_\-]*)(\s*[=:]\s*)(?!…)[^\s&;,'\"<>]+", re.I), r"\1\2…"),
+                r"signature|sig|session|cookie|webhook)[a-z0-9_\-]*)(\s*[=:]\s*)(?!…)[^\s&;,'\"<>]+", re.I), r"\1\2…"),
 )
 
 
@@ -545,6 +652,21 @@ class Taches:
                                      "derniere_erreur": None, "message": "", "dernier": None}
             else:                      # redéclarée (nouveau démarrage du cycle de vie dans les tests) : garde l'histoire
                 t.update(type=type, periode_s=periode_s)
+
+    def amorcer(self, nom: str, derniere_reussite: float | None) -> None:
+        """0.17.0 : reprend, au démarrage, la dernière réussite écrite sur disque (copie.json…), pour que la tâche ne dise
+        pas « jamais » alors qu'une réussite récente existe. Ne recule jamais une réussite déjà connue. Une réussite trop
+        vieille pour la période reste « en_retard » (le « dernier » vaut « ok » : il y a eu un tour, il date)."""
+        if derniere_reussite is None or derniere_reussite > self.horloge():
+            return                     # une réussite « dans le futur » (horloge déréglée, fichier retouché) est ignorée
+        with self._verrou:
+            t = self._taches.get(nom)
+            if t is None or t["type"] != "reguliere":
+                return
+            if t["derniere_reussite"] is None or derniere_reussite > t["derniere_reussite"]:
+                t["derniere_reussite"] = float(derniere_reussite)
+            if t["dernier"] is None:
+                t["dernier"] = "ok"
 
     def _debut(self, nom: str) -> int:
         if nom not in self._taches:    # oubli de declarer : suivie comme tâche à la demande plutôt que de casser
@@ -739,6 +861,16 @@ def copie_base_etat() -> dict | None:
         return None if _COPIE["dernier"] is None else dict(_COPIE["dernier"])
 
 
+def _reussite_de(copie: dict | None) -> float | None:
+    """Instant (secondes depuis 1970) d'une copie réussie relue sur disque ; None si ratée, jamais faite ou illisible."""
+    if not copie or not copie.get("ok") or not copie.get("le"):
+        return None
+    try:
+        return datetime.fromisoformat(str(copie["le"])).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def _charger_copie(dossier: Path, bases: list[str]) -> None:
     """Au démarrage : reprend la dernière copie dans <dossier>/copie.json (survit au redémarrage)."""
     try:
@@ -807,6 +939,7 @@ async def planifier_copie(appli: str, chemins, dossier, heure_paris: str | None 
     chemins = [Path(c) for c in chemins]
     TACHES.declarer(TACHE_COPIE, 86400)
     _charger_copie(dossier, [c.name for c in chemins])
+    TACHES.amorcer(TACHE_COPIE, _reussite_de(copie_base_etat()))     # 0.17.0 : « ok » si la copie écrite sur disque est récente
     fait = 0
     while tours is None or fait < tours:
         cible = prochaine_copie(heure)
@@ -821,9 +954,36 @@ async def planifier_copie(appli: str, chemins, dossier, heure_paris: str | None 
         fait += 1
 
 
+_FICHIERS_COMMUNS = ("maison", "journal", "paperless")
+_COMMUNS_CACHE: dict = {}
+
+
+def fichiers_communs() -> dict:
+    """0.17.0 : pour chaque fichier commun présent à côté de maison.py (maison, journal, paperless) : la version du socle
+    d'où vient la copie et `retouche` (vrai si l'empreinte écrite ne correspond plus au contenu : copie modifiée à la
+    main). Relu seulement si le fichier a changé."""
+    dossier = Path(__file__).resolve().parent
+    sortie = {}
+    for nom in _FICHIERS_COMMUNS:
+        chemin = dossier / f"{nom}.py"
+        try:
+            st = chemin.stat()
+            cle = (st.st_mtime_ns, st.st_size)
+            if _COMMUNS_CACHE.get(nom, (None,))[0] != cle:
+                texte = chemin.read_text(encoding="utf-8")
+                m = re.search(r'^VERSION_SOCLE = "([^"]*)"', texte, re.M)
+                _COMMUNS_CACHE[nom] = (cle, {"version_socle": m.group(1) if m else "",
+                                             "retouche": empreinte_calculee(chemin) != empreinte_ecrite(chemin)})
+            sortie[nom] = dict(_COMMUNS_CACHE[nom][1])
+        except (OSError, UnicodeDecodeError):
+            continue                   # absent : l'appli ne l'a pas
+    return sortie
+
+
 def sante(request=None, jeton_commun=None, session_ok: bool = False) -> dict:
     """Champs à ajouter au /health de l'appli (rien d'existant ne change) :
-    {"version_socle", "taches", "copie_base"}. Les messages d'erreur des tâches n'y sont que si la requête porte
+    {"version_socle", "taches", "copie_base", "fichiers_communs"} (0.17.0 : version et « retouche » de maison.py,
+    journal.py et paperless.py quand ils sont là). Les messages d'erreur des tâches n'y sont que si la requête porte
     le jeton commun (Authorization: Bearer …, comparé en temps constant) ou si session_ok (session valide) ;
     sinon la clé « message » est absente. jeton_commun : jetons acceptés (défaut : maison.jetons())."""
     if isinstance(jeton_commun, str):
@@ -834,18 +994,19 @@ def sante(request=None, jeton_commun=None, session_ok: bool = False) -> dict:
     if not autorise and request is not None:
         autorise = jeton_valide(jeton_propose(request.headers), acceptes)
     return {"version_socle": VERSION_SOCLE, "taches": TACHES.etat(avec_messages=autorise),
-            "copie_base": copie_base_etat()}
+            "copie_base": copie_base_etat(), "fichiers_communs": fichiers_communs()}
 
 
 # ---------------------------------------------------------------- fiches « Connexion » (contrat 3, 0.10.0)
 
-ETATS_SERVICE = ("repond", "ne_repond_pas", "relie", "pas_relie")
-GENRES_SERVICE = ("exterieur", "maison")
+ETATS_SERVICE = ("repond", "ne_repond_pas", "relie", "pas_relie", "importe", "vide")   # 0.17.1 : importe, vide (source importée)
+GENRES_SERVICE = ("exterieur", "maison", "source")   # 0.17.1 : source = fichier importé, jamais « Vérifier »
 DELAI_VERIFIER_S = 30          # au plus un essai par service toutes les 30 s ; avant, le dernier résultat revient
 DUREE_ESSAI_S = 8              # un essai plus long est arrêté et compte « ne répond pas »
 _ADRESSE = re.compile(r"\b(?:https?|wss?|ftp)://\S+", re.I)
 _HOTE_PORT = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[\w-]+(?:\.[\w-]+)+:\d{2,5}\b")
 _ID_SERVICE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+_ID_REGLAGE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")   # 0.17.1 : clé d'un réglage du lien
 
 
 def cle_anneau() -> str:
@@ -909,7 +1070,11 @@ class Services:
       essai              fonction (ou coroutine) LÉGÈRE : lit une version, un état ; n'écrit rien, ne coûte rien,
                          ne réveille rien. Rend True/False, (bool, phrase), ou lève une exception (= ne répond pas).
       reglage            nom de la variable de la stack qui le relie (montré quand il n'est pas réglé)
-      genre              « exterieur » ou « maison » (une autre appli maison ; cible = sa clé)
+      genre              « exterieur », « maison » (une autre appli maison ; cible = sa clé) ou « source » (0.17.1 :
+                         fichier importé ; contenu = phrase « 412 articles, 2019-2025 », importe_le = date ISO ou None ;
+                         jamais d'essai ; état « importe » ou « vide »)
+      reglages_lien      0.17.1 : [(clé, nom affiché)] des réglages de l'appli propres à ce lien ; la fiche n'en
+                         publie que les noms, jamais les valeurs
       geste              {"id", "nom"} : au plus un geste qui écrit (Synchroniser, Livrer…), porté par l'appli
       derniere_ecriture  fonction rendant une date ISO (ou None) : dernière écriture de l'appli chez ce service
       guide              (0.11.0) dict ou fonction rendant un dict, pour un service qu'on allume et répare soi-même
@@ -932,7 +1097,8 @@ class Services:
 
     def ajouter(self, id: str, nom: str, *, lit: str, ecrit: str, regle=True, essai=None, reglage: str | None = None,
                 genre: str = "exterieur", cible: str | None = None, geste: dict | None = None,
-                derniere_ecriture=None, guide=None) -> "Services":
+                derniere_ecriture=None, guide=None, contenu=None, importe_le=None,
+                reglages_lien=None) -> "Services":
         if not _ID_SERVICE.match(id or ""):
             raise ValueError(f"identifiant de service invalide : {id!r}")
         if id in self._def:
@@ -941,10 +1107,21 @@ class Services:
             raise ValueError(f"genre inconnu : {genre!r}")
         if geste is not None and not (isinstance(geste, dict) and geste.get("id") and geste.get("nom")):
             raise ValueError("geste attendu sous la forme {'id': …, 'nom': …}")
+        if genre == "source" and essai is not None:
+            raise ValueError("une source importée n'a pas d'essai : elle ne se vérifie pas")
+        if genre != "source" and (contenu is not None or importe_le is not None):
+            raise ValueError("contenu et importe_le ne vont qu'avec genre='source'")
+        lien = []
+        for r in reglages_lien or ():
+            cle, nom_r = (r.get("cle"), r.get("nom")) if isinstance(r, dict) else (tuple(r) + (None, None))[:2]
+            if not isinstance(cle, str) or not _ID_REGLAGE.match(cle) or not isinstance(nom_r, str) or not nom_r:
+                raise ValueError(f"réglage du lien attendu sous la forme (clé, nom affiché) : {r!r}")
+            lien.append({"cle": cle, "nom": nom_r[:80]})
         self._ordre.append(id)
         self._def[id] = {"id": id, "nom": nom, "lit": lit, "ecrit": ecrit or "Rien.", "regle": regle, "essai": essai,
                          "reglage": reglage, "genre": genre, "cible": cible, "geste": geste,
-                         "derniere_ecriture": derniere_ecriture, "guide": guide}
+                         "derniere_ecriture": derniere_ecriture, "guide": guide, "contenu": contenu,
+                         "importe_le": importe_le, "reglages_lien": lien}
         return self
 
     def ids(self) -> list[str]:
@@ -957,7 +1134,18 @@ class Services:
         except Exception:                                 # noqa: BLE001 — un réglage illisible = pas relié
             regle = False
         dernier = self._dernier.get(id) or {}
-        if not regle:
+        source = d["genre"] == "source"
+        try:
+            importe = _valeur(d["importe_le"]) if source and d["importe_le"] is not None else None
+        except Exception:                                 # noqa: BLE001 — date illisible = rien d'importé
+            importe = None
+        try:
+            contenu = _valeur(d["contenu"]) if source and d["contenu"] is not None else None
+        except Exception:                                 # noqa: BLE001
+            contenu = None
+        if source:
+            etat = "importe" if isinstance(importe, str) and importe else "vide"
+        elif not regle:
             etat = "pas_relie"
         elif dernier:
             etat = "repond" if dernier.get("ok") else "ne_repond_pas"
@@ -976,7 +1164,11 @@ class Services:
                 "detail": dernier.get("detail") if regle else None,
                 "verifie_le": dernier.get("le") if regle else None,
                 "derniere_ecriture": ecriture if isinstance(ecriture, str) else None,
-                "gestes": [dict(d["geste"])] if d["geste"] else [], "guide": guide}
+                "gestes": [dict(d["geste"])] if d["geste"] else [], "guide": guide,
+                # 0.17.1, ajouts au contrat 3 (lus par l'Anneau ≥ 0.25.0, ignorés par les plus anciens) :
+                "contenu": nettoyer_detail(contenu) if isinstance(contenu, str) else None,
+                "importe_le": importe if isinstance(importe, str) and importe else None,
+                "reglages": [dict(r) for r in d["reglages_lien"]]}        # noms seulement, jamais de valeur
 
     def liste(self) -> dict:
         """Réponse de GET /api/maison/services : aucun essai lancé, le dernier résultat et son âge."""
@@ -1005,7 +1197,7 @@ class Services:
             raise KeyError(id)
         d = self._def[id]
         with self._verrou:
-            if self._recent(id) or self._fiche(id)["etat"] == "pas_relie" or d["essai"] is None:
+            if self._recent(id) or self._fiche(id)["etat"] in ("pas_relie", "importe", "vide") or d["essai"] is None:
                 return self._fiche(id)
         try:
             r = d["essai"]()
@@ -1023,7 +1215,7 @@ class Services:
             raise KeyError(id)
         d = self._def[id]
         with self._verrou:
-            if self._recent(id) or self._fiche(id)["etat"] == "pas_relie" or d["essai"] is None:
+            if self._recent(id) or self._fiche(id)["etat"] in ("pas_relie", "importe", "vide") or d["essai"] is None:
                 return self._fiche(id)
         try:
             if asyncio.iscoroutinefunction(d["essai"]):
@@ -1203,6 +1395,65 @@ def monter_a_traiter(app, calcul, session_ok, lien: str = "#/a-traiter") -> ATra
     return registre
 
 
+# ---------------------------------------------------------------- journal des versions (0.17.0)
+
+_MOIS = {"janvier": 1, "février": 2, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6, "juillet": 7,
+         "août": 8, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11, "décembre": 12, "decembre": 12}
+_TITRE_VERSION = re.compile(r"^##\s+v?(\d+(?:\.\d+){1,3})\s*(?:[—–-]\s*(.*?))?\s*$")
+_DATE_FR = re.compile(r"^(\d{1,2})(?:er)?\s+([^\W\d_]+)\s+(\d{4})\b")
+_DATE_NUM = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})\b")
+_DATE_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\b")
+_CHANGELOG_CACHE: dict = {}
+
+
+def _date_du_titre(reste: str) -> tuple[str, str]:
+    """(date ISO « AAAA-MM-JJ » ou « », titre entre parenthèses ou « ») d'après ce qui suit « 0.16.1 — »."""
+    reste = (reste or "").strip()
+    iso = ""
+    try:
+        if m := _DATE_FR.match(reste):
+            iso = date(int(m.group(3)), _MOIS[m.group(2).lower()], int(m.group(1))).isoformat()
+        elif m := _DATE_NUM.match(reste):
+            iso = date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+        elif m := _DATE_ISO.match(reste):
+            iso = date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+    except (KeyError, ValueError):
+        iso = ""
+    titre = ""
+    if (m := re.search(r"\(([^()]*)\)\s*$", reste)):
+        titre = m.group(1).strip()
+    return iso, titre
+
+
+def lire_changelog(chemin: str | Path, n: int = 10) -> list[dict]:
+    """Les `n` dernières versions de CHANGELOG.md (la plus récente d'abord, dans l'ordre du fichier), une par section
+    « ## X.Y.Z — 20 décembre 2026 (titre) » : [{"version", "date" (AAAA-MM-JJ, vide si illisible), "titre", "texte"}].
+    `texte` est le Markdown brut de la section, sans son titre : rien n'est converti en HTML ici. Fichier absent ou
+    illisible : liste vide. Relu seulement si le fichier a changé."""
+    chemin = Path(chemin)
+    try:
+        st = chemin.stat()
+        cle = (str(chemin), st.st_mtime_ns, st.st_size)
+        if _CHANGELOG_CACHE.get("cle") != cle:
+            lignes = chemin.read_text(encoding="utf-8").splitlines()
+            sections: list[dict] = []
+            courante = None
+            for ligne in lignes:
+                m = _TITRE_VERSION.match(ligne)
+                if m:
+                    iso, titre = _date_du_titre(m.group(2) or "")
+                    courante = {"version": m.group(1), "date": iso, "titre": titre, "_lignes": []}
+                    sections.append(courante)
+                elif courante is not None:
+                    courante["_lignes"].append(ligne)
+            for s in sections:
+                s["texte"] = "\n".join(s.pop("_lignes")).strip("\n")
+            _CHANGELOG_CACHE.update(cle=cle, sections=sections)
+        return [dict(s) for s in _CHANGELOG_CACHE["sections"][:max(0, int(n))]]
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
 # ---------------------------------------------------------------- empreinte (copie non retouchée)
 
 def empreinte_calculee(chemin: str | Path | None = None) -> str:
@@ -1227,4 +1478,4 @@ def empreinte_interface(chemin: str | Path) -> tuple[str, str]:
         return "", hashlib.sha256(texte.rstrip("\n").encode("utf-8")).hexdigest()[:16]
     corps, fin = texte.rsplit(MARQUE_INTERFACE, 1)
     return fin.replace("-->", "").strip(), hashlib.sha256(corps.rstrip("\n").encode("utf-8")).hexdigest()[:16]
-# empreinte: ef43b95657e5a9ad
+# empreinte: 44b2612d4432a98a

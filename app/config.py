@@ -43,6 +43,7 @@ class Config:
     webhook_jeton: str = ""              # PROJECTIONNISTE_RADARR_WEBHOOK_JETON ; vide : webhook fermé
     bazarr_url: str = ""                 # PROJECTIONNISTE_BAZARR_URL, ex. http://<QNAP>:6767
     bazarr_jeton: str = ""               # PROJECTIONNISTE_BAZARR_JETON (X-API-KEY)
+    changelog: Path | None = None        # 0.7.0 : CHANGELOG.md lu par /api/changelog ; None = celui de l'image (main.CHANGELOG)
 
 
 def charger() -> Config:

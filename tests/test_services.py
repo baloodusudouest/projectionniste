@@ -26,7 +26,7 @@ def test_liste_de_projectionniste(client):
     assert radarr["id"] == "radarr" and radarr["etat"] != "relie"    # 0.3.0 : Radarr et Bazarr, non réglés ici
     assert bazarr["id"] == "bazarr" and bazarr["etat"] != "relie"
     assert set(s) == {"id", "nom", "genre", "cible", "etat", "lit", "ecrit", "reglage", "detail", "verifie_le",
-                      "derniere_ecriture", "gestes", "guide"}
+                      "derniere_ecriture", "gestes", "guide", "contenu", "importe_le", "reglages"}   # 0.7.0 : socle 0.17.1
     assert s["id"] == "dossier-films" and s["gestes"] == [] and s["guide"] is None and s["derniere_ecriture"] is None
 
 

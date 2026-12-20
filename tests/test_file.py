@@ -323,7 +323,7 @@ def test_tout_ajouter_puis_retirer(atelier):
 # ---------------------------------------------------------------- correction automatique
 
 def _analyse_trouve(monkeypatch, etat_trouve="a_corriger"):
-    monkeypatch.setattr(analyse, "analyser", lambda chemin, data: {"etat": etat_trouve, "raisons": ["Trouvé (simulé)."],
+    monkeypatch.setattr(analyse, "analyser", lambda chemin, data, delai_x=1: {"etat": etat_trouve, "raisons": ["Trouvé (simulé)."],
                                                                     "duree_s": 0})
 
 

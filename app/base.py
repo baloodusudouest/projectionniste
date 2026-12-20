@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from . import fiche
 from .regles import ETATS, ETATS_FINIS, ORDRE_A_TRAITER
 
 NOM_BASE = "projectionniste.db"
@@ -141,6 +142,11 @@ class Base:
         colonnes = {r["name"] for r in self._c.execute("PRAGMA table_info(films)")}
         if "vu_projecteur" not in colonnes:            # 0.2.0 : « Vu au projecteur » après une correction
             self._c.execute("ALTER TABLE films ADD COLUMN vu_projecteur TEXT")
+        # 0.7.0, migrations douces (une base 0.6.0 s'ouvre sans perte) : verdict au projecteur, film ignoré, délai × n
+        for nom, definition in (("verdict", "TEXT"), ("verdict_le", "TEXT"), ("ignore", "INTEGER NOT NULL DEFAULT 0"),
+                                ("delai_x", "INTEGER NOT NULL DEFAULT 1")):
+            if nom not in colonnes:
+                self._c.execute(f"ALTER TABLE films ADD COLUMN {nom} {definition}")
 
     def fermer(self) -> None:
         with self._verrou:
@@ -177,6 +183,25 @@ class Base:
         with self.transaction() as c:
             c.execute("INSERT INTO meta (cle, valeur) VALUES (?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
                       (cle, valeur))
+
+    # ---------------------------------------------------------------- original à remettre à la main (0.7.0)
+
+    def originaux_a_remettre(self) -> list[dict]:
+        """Corrections interrompues dont l'original n'a pas pu être remis depuis la corbeille : [{correction, film_id,
+        titre, chemin}]. Gardées dans `meta` ; l'appli les compte tant que le fichier n'est pas revenu à son chemin."""
+        try:
+            liste = json.loads(self.meta("originaux_a_remettre") or "[]")
+        except ValueError:
+            return []
+        return [x for x in liste if isinstance(x, dict) and "correction" in x]
+
+    def noter_original_a_remettre(self, correction: int, film_id: int, titre: str, chemin: str) -> None:
+        liste = [x for x in self.originaux_a_remettre() if x["correction"] != correction]
+        liste.append({"correction": correction, "film_id": film_id, "titre": titre, "chemin": chemin})
+        self.ecrire_meta("originaux_a_remettre", json.dumps(liste, ensure_ascii=False))
+
+    def garder_originaux_a_remettre(self, gardes: list[dict]) -> None:
+        self.ecrire_meta("originaux_a_remettre", json.dumps(gardes, ensure_ascii=False))
 
     def appliquer_version_regles(self, version: int) -> int:
         """Au démarrage : si les règles ont changé depuis la dernière analyse, remet en file les films dont l'état peut
@@ -250,7 +275,8 @@ class Base:
                 elif ancien["taille"] != taille or ancien["mtime_ns"] != mtime_ns:
                     c.execute("UPDATE films SET titre = ?, taille = ?, mtime_ns = ?, vu_le = ?, etat = 'en_attente', "
                               "raisons = '[]', largeur = NULL, hauteur = NULL, codec = NULL, profil = NULL, compat = NULL, "
-                              "images = NULL, plages_l5 = NULL, duree_s = NULL, analyse_le = NULL WHERE chemin = ?",
+                              "images = NULL, plages_l5 = NULL, duree_s = NULL, analyse_le = NULL, verdict = NULL, verdict_le = NULL, "
+                              "ignore = 0, delai_x = 1 WHERE chemin = ?",
                               (titre, taille, mtime_ns, horodatage, chemin))
                     compte["modifies"] += 1
                 else:
@@ -274,15 +300,33 @@ class Base:
         """Écrit le résultat d'une analyse — seulement si le fichier est toujours celui qu'on a lu (même signature) :
         sinon le parcours l'a déjà remis en file, et ce résultat périmé est jeté."""
         valeurs = {k: resultat.get(k) for k in CHAMPS_RESULTAT}
-        valeurs["raisons"] = json.dumps(resultat.get("raisons") or [], ensure_ascii=False)
+        raisons = list(resultat.get("raisons") or [])
         if valeurs["plages_l5"] is not None and not isinstance(valeurs["plages_l5"], str):
             valeurs["plages_l5"] = json.dumps(valeurs["plages_l5"], ensure_ascii=False)
         with self.transaction() as c:
+            ligne = c.execute("SELECT verdict, verdict_le FROM films WHERE id = ? AND taille = ? AND mtime_ns = ? "
+                              "AND etat = 'en_cours'", (film_id, taille, mtime_ns)).fetchone()
+            if ligne is None:
+                return False
+            # 0.7.0 : un verdict au projecteur vaut tant que le FICHIER ne change pas (même signature), y compris quand
+            # les règles remettent le film en file : « bon » reste « bon », « bande » reste signalée. Si la nouvelle
+            # analyse conclut autre chose (à corriger, échec…), le verdict ne dit plus rien : il tombe.
+            verdict, verdict_le = ligne["verdict"], ligne["verdict_le"]
+            if verdict == "bon" and valeurs["etat"] in ("a_verifier", "correct") and verdict_le:
+                valeurs["etat"], raisons = "correct", [fiche.phrase_verdict_bon(str(verdict_le)[:10])]
+            elif verdict == "bande" and valeurs["etat"] == "a_verifier":
+                raisons = [*fiche.sans_verdict(raisons), fiche.phrase_bande(valeurs["profil"], valeurs["compat"])]
+            else:
+                verdict = verdict_le = None
+            valeurs["raisons"] = json.dumps(raisons, ensure_ascii=False)
             n = c.execute(
                 "UPDATE films SET largeur = :largeur, hauteur = :hauteur, codec = :codec, profil = :profil, compat = :compat, "
                 "images = :images, plages_l5 = :plages_l5, etat = :etat, raisons = :raisons, duree_s = :duree_s, "
-                "analyse_le = :le WHERE id = :id AND taille = :taille AND mtime_ns = :mtime_ns AND etat = 'en_cours'",
-                {**valeurs, "le": maintenant(), "id": film_id, "taille": taille, "mtime_ns": mtime_ns}).rowcount
+                "analyse_le = :le, verdict = :verdict, verdict_le = :verdict_le, delai_x = 1, "
+                "ignore = CASE WHEN :etat IN ('echec', 'a_verifier') THEN ignore ELSE 0 END "
+                "WHERE id = :id AND taille = :taille AND mtime_ns = :mtime_ns AND etat = 'en_cours'",
+                {**valeurs, "le": maintenant(), "id": film_id, "taille": taille, "mtime_ns": mtime_ns,
+                 "verdict": verdict, "verdict_le": verdict_le}).rowcount
         return n == 1
 
     # ---------------------------------------------------------------- corrections (palier 2)
@@ -402,6 +446,69 @@ class Base:
         return self._lire("SELECT * FROM films WHERE etat = 'a_corriger' AND id NOT IN (SELECT film_id FROM file_corrections) "
                           "ORDER BY titre COLLATE NOCASE, chemin")
 
+    # ---------------------------------------------------------------- verdict, relance, ignorer (0.7.0)
+
+    def changer_si(self, film_id: int, attendu: dict, nouveau: dict) -> bool:
+        """Change un film SEULEMENT s'il est encore comme `attendu` (vérification et écriture dans la même transaction :
+        rien ne peut s'intercaler). `attendu` : clés « etat », « verdict » (None = aucun), « ignore », « signature »
+        (taille-mtime). `nouveau` : « etat », « raisons » (liste), « verdict », « verdict_le », « ignore ».
+        Sert au verdict, à « Ignorer » et à leur annulation depuis le Journal. Rend vrai si le film a changé."""
+        ou, params = ["id = ?"], [int(film_id)]
+        for cle, valeur in attendu.items():
+            if cle == "etat":
+                ou.append("etat = ?")
+                params.append(valeur)
+            elif cle == "verdict":
+                if valeur is None:
+                    ou.append("verdict IS NULL")
+                else:
+                    ou.append("verdict = ?")
+                    params.append(valeur)
+            elif cle == "ignore":
+                ou.append("ignore = ?")
+                params.append(1 if valeur else 0)
+            elif cle == "signature":
+                ou.append("taille || '-' || mtime_ns = ?")
+                params.append(valeur)
+            else:
+                raise ValueError(f"condition inconnue : {cle}")
+        champs, valeurs = [], []
+        for cle, valeur in nouveau.items():
+            if cle == "raisons":
+                champs.append("raisons = ?")
+                valeurs.append(json.dumps(valeur, ensure_ascii=False))
+            elif cle in ("etat", "verdict", "verdict_le"):
+                champs.append(f"{cle} = ?")
+                valeurs.append(valeur)
+            elif cle == "ignore":
+                champs.append("ignore = ?")
+                valeurs.append(1 if valeur else 0)
+            else:
+                raise ValueError(f"champ inconnu : {cle}")
+        if not champs:
+            return False
+        with self.transaction() as c:
+            return c.execute(f"UPDATE films SET {', '.join(champs)} WHERE {' AND '.join(ou)}", [*valeurs, *params]).rowcount == 1
+
+    def relancer_analyse(self, film_id: int, plus_de_temps: bool) -> bool:
+        """Un échec d'analyse repart « en attente » (délai × 3 pour cette analyse si `plus_de_temps`, remis à 1 après).
+        Faux si le film n'est pas en échec."""
+        with self.transaction() as c:
+            return c.execute("UPDATE films SET etat = 'en_attente', raisons = '[]', delai_x = ? WHERE id = ? AND etat = 'echec'",
+                             (3 if plus_de_temps else 1, int(film_id))).rowcount == 1
+
+    def compteurs_a_traiter(self) -> dict[str, int]:
+        """Les nombres d'« À traiter » : comme `compteurs`, sans les films ignorés (0.7.0)."""
+        c = {e: 0 for e in ORDRE_A_TRAITER}
+        marques = ",".join("?" * len(ORDRE_A_TRAITER))
+        for r in self._lire(f"SELECT etat, COUNT(*) AS n FROM films WHERE ignore = 0 AND etat IN ({marques}) GROUP BY etat",
+                            ORDRE_A_TRAITER):
+            c[r["etat"]] = r["n"]
+        return c
+
+    def nombre_ignores(self) -> int:
+        return int(self._lire("SELECT COUNT(*) AS n FROM films WHERE ignore = 1")[0]["n"])
+
     # ---------------------------------------------------------------- lecture (API)
 
     def compteurs(self) -> dict[str, int]:
@@ -420,9 +527,15 @@ class Base:
     def total_octets(self, etat: str) -> int:
         return int(self._lire("SELECT COALESCE(SUM(taille), 0) AS t FROM films WHERE etat = ?", (etat,))[0]["t"])
 
-    def films(self, etat: str = "", recherche: str = "", limite: int = 200, decalage: int = 0) -> tuple[list[sqlite3.Row], int]:
-        """Films filtrés par état (code, ou liste séparée par des virgules) et par texte (titre ou nom de fichier)."""
+    def films(self, etat: str = "", recherche: str = "", limite: int = 200, decalage: int = 0,
+              ignores: str = "") -> tuple[list[sqlite3.Row], int]:
+        """Films filtrés par état (code, ou liste séparée par des virgules) et par texte (titre ou nom de fichier).
+        0.7.0 : `ignores` = « non » (sans les films ignorés : l'écran À traiter) ou « oui » (seulement eux)."""
         ou, params = [], []
+        if ignores == "non":
+            ou.append("ignore = 0")
+        elif ignores == "oui":
+            ou.append("ignore = 1")
         etats = [e for e in etat.split(",") if e in ETATS] if etat else []
         if etats:
             ou.append(f"etat IN ({','.join('?' * len(etats))})")

@@ -96,3 +96,32 @@ class Plex:
             raise ErreurPlex("Aucune bibliothèque de Plex ne contient le dossier du film.")
         self._get(f"/library/sections/{urllib.parse.quote(cle)}/refresh", {"path": str(dossier)})
         return cle
+
+    # ---------------------------------------------------------------- lien vers l'élément (0.7.0, fiche du film)
+
+    def identifiant_serveur(self) -> str:
+        """machineIdentifier du serveur, pour l'adresse « Ouvrir dans Plex »."""
+        ident = str((self._get("/").get("MediaContainer") or {}).get("machineIdentifier") or "")
+        if not ident:
+            raise ErreurPlex("Plex n'a pas donné son identifiant.")
+        return ident
+
+    def trouver_element(self, chemin: str | os.PathLike, titre: str) -> str | None:
+        """Clé (ratingKey) de l'élément Plex dont un fichier est exactement `chemin` : bibliothèque du dossier, puis
+        recherche par titre, puis comparaison du chemin des `Part` (NFC). None si rien ne correspond : on ne devine pas."""
+        cle = self.section_du_dossier(os.path.dirname(str(chemin)))
+        if cle is None:
+            return None
+        cible = _nfc(str(chemin))
+        donnees = self._get(f"/library/sections/{urllib.parse.quote(cle)}/all", {"title": titre, "type": 1})
+        for meta in (donnees.get("MediaContainer") or {}).get("Metadata") or []:
+            for media in meta.get("Media") or []:
+                for part in media.get("Part") or []:
+                    if part.get("file") and _nfc(str(part["file"])) == cible and meta.get("ratingKey"):
+                        return str(meta["ratingKey"])
+        return None
+
+    def adresse_element(self, machine: str, cle: str) -> str:
+        """Adresse de l'élément dans l'interface web de Plex (celle de la stack, la même que celle des appels)."""
+        return (f"{self.url}/web/index.html#!/server/{urllib.parse.quote(machine)}/details"
+                f"?key=%2Flibrary%2Fmetadata%2F{urllib.parse.quote(str(cle), safe='')}")

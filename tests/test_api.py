@@ -68,7 +68,7 @@ def test_parcours_puis_films_filtre_et_recherche(client):
     a = next(f for f in tout["films"] if f["titre"] == "Film A (2030)")
     assert a["etat"] == "a_corriger" and a["etat_libelle"] == "À corriger" and a["profil"] == "8.1"
     assert [p["libelle"] for p in a["plages"]] == ["37/37", "0/0"] and [p["images"] for p in a["plages"]] == [60, 40]
-    assert a["raisons"] == ["Recadré."] and (a["largeur"], a["hauteur"]) == (3840, 1600) and a["fichier"] == "Film A (2030).mkv"
+    assert a["raisons"] == ["Recadré."] and (a["largeur"], a["hauteur"]) == (3840, 1600) and "fichier" not in a and "chemin" not in a   # 0.7.0 : le nom du fichier n'est que dans la fiche
     assert "chemin" not in a and str(client.app) not in json.dumps(a)
     assert client.get("/api/films?etat=a_corriger").json()["total"] == 1
     assert client.get("/api/films?etat=a_corriger,correct").json()["total"] == 2

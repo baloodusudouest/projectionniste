@@ -12,6 +12,8 @@ import urllib.parse
 import urllib.request
 
 DELAI_S = 20.0
+LIMITE_REPONSE = 16 * 1024 * 1024          # une réponse ordinaire
+LIMITE_LISTE_FILMS = 256 * 1024 * 1024     # 0.7.0 : la liste complète des films d'une grosse bibliothèque dépasse 16 Mo
 NOM_CONDITION_EQUIPES = "Équipes exclues (Projectionniste)"
 
 
@@ -24,14 +26,19 @@ class Radarr:
         self.url = (url or "").rstrip("/")
         self.jeton = jeton or ""
         self._ouvrir = ouvrir or urllib.request.urlopen
+        # 0.7.0 : garde posée par l'appli (lecture seule) ; appelée juste avant TOUTE écriture chez Radarr (POST, PUT,
+        # DELETE), en plus du refus de la route : elle lève une exception qui arrête l'écriture
+        self.garde_ecriture = lambda: None
 
     @property
     def regle(self) -> bool:
         return bool(self.url and self.jeton)
 
-    def _appel(self, methode: str, chemin: str, params: dict | None = None, corps=None):
+    def _appel(self, methode: str, chemin: str, params: dict | None = None, corps=None, limite: int = LIMITE_REPONSE):
         if not self.regle:
             raise ErreurRadarr("Radarr n'est pas réglé (PROJECTIONNISTE_RADARR_URL et PROJECTIONNISTE_RADARR_JETON).")
+        if methode.upper() != "GET":
+            self.garde_ecriture()
         adresse = self.url + "/api/v3" + chemin + (("?" + urllib.parse.urlencode(params)) if params else "")
         donnees = json.dumps(corps).encode() if corps is not None else None
         entetes = {"X-Api-Key": self.jeton, "Accept": "application/json", "User-Agent": "projectionniste"}
@@ -40,13 +47,15 @@ class Radarr:
         req = urllib.request.Request(adresse, data=donnees, method=methode, headers=entetes)
         try:
             with self._ouvrir(req, timeout=DELAI_S) as r:      # noqa: S310 — adresse de la stack
-                brut = r.read(16 * 1024 * 1024)
+                brut = r.read(limite + 1)
                 statut = getattr(r, "status", 200)
         except Exception as exc:                               # noqa: BLE001 — réseau, HTTP 401/404… : un seul message
             code = getattr(exc, "code", None)
             raise ErreurRadarr(f"Radarr a répondu {code}." if code else f"Radarr ne répond pas ({exc.__class__.__name__}).") from None
         if not 200 <= statut < 300:
             raise ErreurRadarr(f"Radarr a répondu {statut}.")
+        if len(brut) > limite:                       # une réponse coupée donnerait du JSON illisible, ou pire une liste partielle
+            raise ErreurRadarr("La réponse de Radarr est trop grosse pour être lue entière.")
         if not brut.strip():
             return None
         try:
@@ -62,6 +71,15 @@ class Radarr:
 
     def film(self, film_id: int) -> dict:
         return self._appel("GET", f"/movie/{int(film_id)}") or {}
+
+    def films(self, tmdb_id: int | None = None) -> list[dict]:
+        """Les films de Radarr (0.7.0 : retrouver un film par son chemin pour la fiche et « Retélécharger »). Avec
+        `tmdb_id`, Radarr ne rend que ce film (`GET /movie?tmdbId=`) : pas besoin de lire toute la liste."""
+        if tmdb_id:
+            liste = self._appel("GET", "/movie", {"tmdbId": int(tmdb_id)})
+        else:
+            liste = self._appel("GET", "/movie", limite=LIMITE_LISTE_FILMS)
+        return [f for f in liste if isinstance(f, dict)] if isinstance(liste, list) else []
 
     def reglages(self) -> dict:
         """Corbeille de Radarr, « cesser de suivre les films supprimés », nouvelle recherche après un échec."""

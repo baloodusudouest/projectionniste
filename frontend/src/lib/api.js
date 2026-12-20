@@ -1,8 +1,11 @@
-// Appels à l'API de Projectionniste. Une réponse 401 renvoie à l'écran de connexion.
+// Appels à l'API du socle. Une réponse 401 renvoie à l'écran de connexion.
+// 0.13.0 : `champ` vient du serveur quand l'erreur porte sur un champ du formulaire ({"detail": …, "champ": "date"}) ;
+// l'écran l'écrit alors sous ce champ (composant Champ, prop `erreur`) au lieu d'un message général.
 export class ErreurApi extends Error {
-  constructor(message, statut) {
+  constructor(message, statut, champ = null) {
     super(message)
     this.statut = statut
+    this.champ = champ
   }
 }
 
@@ -15,7 +18,7 @@ async function appel(methode, chemin, corps) {
   })
   let donnees = null
   try { donnees = await r.json() } catch { /* réponse sans contenu */ }
-  if (!r.ok) throw new ErreurApi(donnees?.detail || `Le serveur a répondu ${r.status}.`, r.status)
+  if (!r.ok) throw new ErreurApi(donnees?.detail || `Le serveur a répondu ${r.status}.`, r.status, donnees?.champ ?? null)
   return donnees
 }
 

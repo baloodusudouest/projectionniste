@@ -37,6 +37,8 @@ jobs:
           ffmpeg -hide_banner -encoders | grep -q libx265
       # Interface compilée et navigateur : tests d'écran
       - run: cd frontend && npm ci && npx vite build
+      # Un seul composant de bouton, aucune taille de texte au jugé (socle 0.17.0, format.md § 12)
+      - run: python3 tools/controle_boutons.py
       - run: pip install -r requirements-dev.txt && python -m playwright install --with-deps chromium
       # -rs : les tests sautés sont listés ; aucun ne doit l'être ici (les outils et le navigateur sont installés,
       # et le compte du runner n'est pas root : tous les tests tournent)
@@ -50,9 +52,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: cd frontend && npm ci && npx vite build
+      - run: python3 tools/controle_boutons.py

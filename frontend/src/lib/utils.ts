@@ -1,5 +1,15 @@
 import { clsx, type ClassValue } from 'clsx'
-import { twMerge } from 'tailwind-merge'
+import { extendTailwindMerge } from 'tailwind-merge'
+
+// Les tailles de texte nommées de l'échelle commune (app.css, socle 0.13.0) : sans cette déclaration, tailwind-merge
+// prend « text-petit » pour une couleur de texte et la supprime dès qu'une autre classe « text-… » la suit.
+const twMerge = extendTailwindMerge({
+  extend: {
+    classGroups: {
+      'font-size': [{ text: ['mini', 'petit', 'secondaire', 'courant', 'intertitre', 'grand', 'titre', 'affiche'] }],
+    },
+  },
+})
 
 /** Fusionne des classes Tailwind ; la dernière l'emporte en cas de conflit. */
 export function cn(...classes: ClassValue[]) {

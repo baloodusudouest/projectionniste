@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import maison
+from .fiche import date_heure_courte, libelle_titre
 from .outils import DELAI_OUTIL_S, ErreurOutil, delai_selon_taille, lancer
 
 journal = logging.getLogger("projectionniste")
@@ -439,7 +440,7 @@ def corriger(film_row, films_root: Path, base, plex, cid: int, etape=lambda nom:
             plex_note = f"Plex non actualisé : {maison.message_erreur(exc)}"
         st2 = os.stat(film)
         duree = round(time.monotonic() - debut, 1)
-        raisons = [f"Zone utile remise à zéro le {datetime.now().strftime('%d/%m/%Y à %H:%M')} en {int(duree // 60)} min ; "
+        raisons = [f"Zone utile remise à zéro le {date_heure_courte(datetime.now())} en {int(duree // 60)} min ; "
                    "original dans la corbeille #recycle du dossier des films.", plex_note]
         base.marquer_film(film_row["id"], "corrige", raisons, taille=st2.st_size, mtime_ns=st2.st_mtime_ns)
         base.noter_correction(cid, etat="fait", etape="terminé", duree_s=duree, plex=plex_note, part=None)
@@ -475,13 +476,24 @@ def nettoyer(travail: Path, films_root: Path) -> None:
 
 # ================================================================ démarrage
 
-def reprendre(base, films_root: Path | None) -> list[str]:
+def reprendre(base, films_root: Path | None, noter=None) -> list[str]:
     """Au démarrage : termine ou annule chaque correction interrompue, puis purge le dossier de travail.
     - remplacement fait (le chemin porte l'inode de la sortie) : la correction est notée faite ;
     - remplacement pas fait (le chemin porte l'original) : le lien dans la corbeille est retiré, échec noté ;
     - chemin vide (ne devrait jamais arriver avec link + replace) : l'original est remis depuis la corbeille.
-    Rend les messages pour le journal."""
+    Rend les messages pour le journal technique. 0.7.0 : `noter(film_id, phrase, detail)` (facultatif) écrit chaque cas au
+    Journal commun en phrase lisible ; un original impossible à remettre est aussi gardé (`originaux_a_remettre`) pour
+    devenir une tuile d'« À traiter »."""
     messages = []
+
+    def dire(c, message: str, phrase: str) -> None:
+        messages.append(message)
+        if noter is not None:
+            try:
+                noter(c["film_id"], f"Reprise au démarrage : {phrase.format(nom=libelle_titre(c['titre']))}", message)
+            except Exception as exc:                   # noqa: BLE001 — le Journal ne bloque jamais la reprise
+                journal.warning("reprise : ligne de journal non écrite (%s)", maison.message_erreur(exc))
+
     for c in base.corrections_pendantes():
         chemin = Path(c["chemin"])
         try:
@@ -492,24 +504,30 @@ def reprendre(base, films_root: Path | None) -> list[str]:
             base.noter_correction(c["id"], etat="fait", etape="terminé (reprise au démarrage)", part=None)
             base.marquer_film(c["film_id"], "corrige", ["Corrigé ; remplacement constaté au redémarrage (Plex non actualisé)."],
                               taille=st.st_size, mtime_ns=st.st_mtime_ns)
-            messages.append(f"correction {c['id']} : remplacement constaté, notée faite")
+            dire(c, f"correction {c['id']} : remplacement constaté, notée faite",
+                 "le remplacement de « {nom} » avait eu lieu, la correction est notée faite (Plex n'a pas été actualisé).")
             continue
         if st is None and c["corbeille"] and os.path.lexists(c["corbeille"]):
             try:
                 os.link(c["corbeille"], chemin)
-                messages.append(f"correction {c['id']} : original remis depuis la corbeille")
+                dire(c, f"correction {c['id']} : original remis depuis la corbeille",
+                     "l'original de « {nom} » a été remis depuis la corbeille du dossier des films.")
             except OSError as exc:
-                messages.append(f"correction {c['id']} : ORIGINAL À REMETTRE À LA MAIN depuis la corbeille ({exc.errno})")
+                base.noter_original_a_remettre(c["id"], c["film_id"], libelle_titre(c["titre"]), str(chemin))
+                dire(c, f"correction {c['id']} : ORIGINAL À REMETTRE À LA MAIN depuis la corbeille ({exc.errno})",
+                     "l'original de « {nom} » est à remettre à la main depuis la corbeille du dossier des films.")
         elif (st is not None and c["corbeille"] and c["ino_origine"] and st.st_ino == c["ino_origine"]
               and os.path.lexists(c["corbeille"]) and os.stat(c["corbeille"]).st_ino == c["ino_origine"]):
             try:
                 os.unlink(c["corbeille"])            # second lien de l'original, posé juste avant l'arrêt : inutile
             except OSError as exc:
                 if exc.errno != errno.ENOENT:
-                    messages.append(f"correction {c['id']} : lien de corbeille laissé ({exc.errno})")
+                    dire(c, f"correction {c['id']} : lien de corbeille laissé ({exc.errno})",
+                         "un lien inutile de « {nom} » est resté dans la corbeille du dossier des films.")
         base.noter_correction(c["id"], etat="echec", message="Appli arrêtée pendant la correction : rien n'a été remplacé.")
         base.marquer_film(c["film_id"], "echec_correction", ["Appli arrêtée pendant la correction : rien n'a été remplacé."])
-        messages.append(f"correction {c['id']} : annulée")
+        dire(c, f"correction {c['id']} : annulée",
+             "la correction de « {nom} » était interrompue, elle est annulée (rien n'avait été remplacé).")
     if films_root:
         racine = travail_racine(films_root)
         if racine.is_dir() and not racine.is_symlink():
@@ -548,6 +566,10 @@ class Atelier:
         self.sortis: deque = deque(maxlen=5)      # derniers films sortis de la file sans correction (titre, raison, le)
         self.periode_s = PERIODE_FILE_S
         self.apres = lambda: None                 # après chaque film fini, sauté ou retiré : « À traiter », analyse
+        # 0.7.0 : journal commun. noter(quoi, phrase, origine, film_id, detail=…) ; origine « ecran » | « automatique ».
+        # Une panne du journal ne touche jamais une correction (voir _noter).
+        self.noter = lambda quoi, phrase, origine="automatique", film_id=None, detail=None: None
+        self.marquer = lambda cid: None           # marque la correction `cid` comme déjà écrite au Journal (clé correction-<id>)
         self._boucle: asyncio.AbstractEventLoop | None = None
         self._reveil: asyncio.Event | None = None
         self._travailleur: asyncio.Task | None = None
@@ -631,7 +653,11 @@ class Atelier:
         film = self.base.film(film_id)
         if film is None or film["etat"] != "a_corriger":
             return None
-        return self.ajouter(film, "auto")
+        position = self.ajouter(film, "auto")
+        if position is not None:
+            self._noter("file", f"« {libelle_titre(film['titre'])} » ajouté à la file de corrections (correction automatique).",
+                        "automatique", film["id"])
+        return position
 
     def retirer(self, film_id: int) -> bool:
         ok = self.base.file_retirer(film_id)
@@ -751,6 +777,12 @@ class Atelier:
             t.cancel()
             await asyncio.gather(t, return_exceptions=True)
 
+    def _noter(self, quoi: str, phrase: str, origine: str, film_id: int, detail: str | None = None) -> None:
+        try:
+            self.noter(quoi, phrase, origine, film_id, detail=detail)
+        except Exception as exc:                   # noqa: BLE001 — le journal ne casse jamais la file
+            journal.warning("journal : ligne de correction non écrite (%s)", maison.message_erreur(exc))
+
     def _apres(self) -> None:
         try:
             self.apres()
@@ -791,11 +823,21 @@ class Atelier:
                 return
             cid = self.preparer(film)
             try:
+                self.marquer(cid)
+            except Exception as exc:               # noqa: BLE001
+                journal.warning("journal : correction %s non marquée (%s)", cid, maison.message_erreur(exc))
+            origine = "ecran" if tete["origine"] == "main" else "automatique"
+            nom = libelle_titre(film["titre"])
+            self._noter("correction", f"Correction de « {nom} » commencée.", origine, film["id"])
+            try:
                 async with maison.TACHES.tour_async(TACHE_CORRECTION):
                     res = await asyncio.to_thread(self.executer, film, cid)
             except Exception as exc:               # noqa: BLE001 — déjà noté par corriger
                 journal.warning("correction en erreur (%s)", maison.message_erreur(exc))
+                self._noter("correction", f"Échec : la correction de « {nom} » s'est arrêtée sur une erreur.", origine,
+                            film["id"], detail=maison.message_erreur(exc))
                 return
+            self._journaliser_fin(res, nom, origine, film["id"])
             if not res["ok"] and res["raisons"] and str(res["raisons"][0]).startswith(MESSAGE_LECTURE):
                 # Lecture commencée pendant la correction : rien n'a été remplacé. Le film n'est pas en échec, il
                 # reprend sa place en tête de la file et la file attend la fin de la lecture.
@@ -809,6 +851,26 @@ class Atelier:
                     self.base.file_ajouter(frais, tete["origine"], en_tete=True)
         finally:
             self.en_cours = None
+
+    def _journaliser_fin(self, res: dict, nom: str, origine: str, film_id: int) -> None:
+        """Les lignes de fin de correction : remplacement, Plex et « Corrigé » ; ou « Échec : raison »."""
+        duree = f"Durée : {int((res.get('duree_s') or 0) // 60)} min."
+        if res.get("ok"):
+            self._noter("correction", f"« {nom} » : l'original est remplacé par le film corrigé (il est dans la corbeille du "
+                                      "dossier des films).", origine, film_id)
+            plex_note = str((res.get("raisons") or ["", ""])[1] if len(res.get("raisons") or []) > 1 else "")
+            if plex_note.startswith("Plex actualisé"):
+                self._noter("correction", f"Plex a été actualisé pour « {nom} ».", origine, film_id)
+            elif plex_note:
+                self._noter("correction", f"Plex n'a pas été actualisé pour « {nom} » : il verra le film à son prochain scan.",
+                            origine, film_id, detail=plex_note)
+            self._noter("correction", f"Corrigé : « {nom} ».", origine, film_id, detail=duree)
+            return
+        raison = str((res.get("raisons") or ["raison inconnue"])[0])
+        if res.get("etat") == "a_verifier":
+            self._noter("correction", f"Correction de « {nom} » arrêtée, à vérifier : {raison}", origine, film_id, detail=duree)
+        else:
+            self._noter("correction", f"Échec : la correction de « {nom} » a été refusée. {raison}", origine, film_id, detail=duree)
 
     # ---------------------------------------------------------------- une correction
 

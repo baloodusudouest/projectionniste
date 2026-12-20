@@ -21,6 +21,7 @@ DELAI_SONDE_S = 300            # ffprobe ne lit que l'en-tête du fichier
 DELAI_OUTIL_S = 6 * 3600       # plafond absolu d'un outil
 DELAI_MINIMUM_S = 30 * 60      # dovi_tool : 30 min au moins…
 DELAI_PAR_GO_S = 3 * 60        # … et 3 min par Go (avenant § B.5 ; un film de 8 Go a bloqué 6 h en 0.1.x)
+DELAI_PLUS_DE_TEMPS_S = 18 * 3600   # 0.7.0 : plafond du geste « Relancer avec plus de temps » (délai × 3)
 DELAI_MESURE_S = 300           # une mesure de bandes : quelques secondes d'images décodées
 DELAI_VERSION_S = 15
 OCTETS_PAR_GO = 1024 ** 3
@@ -57,9 +58,13 @@ class PasDeRpu(ErreurOutil):
     """Le fichier annonce du Dolby Vision mais ne contient aucune RPU."""
 
 
-def delai_selon_taille(octets: int) -> float:
-    """Délai d'un outil qui lit tout le film : 3 min par Go, 30 min au moins, 6 h au plus."""
-    return float(min(DELAI_OUTIL_S, max(DELAI_MINIMUM_S, DELAI_PAR_GO_S * octets / OCTETS_PAR_GO)))
+def delai_selon_taille(octets: int, facteur: int = 1) -> float:
+    """Délai d'un outil qui lit tout le film : 3 min par Go, 30 min au moins, 6 h au plus. 0.7.0 : `facteur` > 1
+    (« Relancer avec plus de temps », facteur 3) multiplie ce délai, au plus 18 h."""
+    base = float(min(DELAI_OUTIL_S, max(DELAI_MINIMUM_S, DELAI_PAR_GO_S * octets / OCTETS_PAR_GO)))
+    if facteur <= 1:
+        return base
+    return float(min(DELAI_PLUS_DE_TEMPS_S, base * facteur))
 
 
 @functools.lru_cache(maxsize=1)

@@ -1,35 +1,49 @@
 <script>
-  // « Réglages » : ce qui n'est pas un service. Version, versions des outils, mode lecture seule, « Relancer le parcours »,
-  // « Restaurer les réglages » (motif commun, docs/format.md § 8 : l'Anneau garde une copie de nuit), déconnexion.
-  // 0.2.0 : écriture (lecture seule, réarmement après un échec) et journal des corrections du palier 2.
-  // 0.5.0 : premier réglage d'usage, « Corriger automatiquement les films trouvés » (interrupteur, éteint par défaut),
-  // dans la tuile « Réglages » (format.md § 8 : un seul bouton plein « Enregistrer », inactif tant que rien n'a changé).
-  // Le bloc « Restaurer les réglages » s'affiche donc désormais (0.1.1 : il attendait le premier réglage d'usage).
+  // « Réglages » (socle 0.17.0, format.md § 8) : seulement ce qui est propre à l'appli, regroupé par fonction ; puis le
+  // commun, toujours dans cet ordre : Restaurer les réglages, Journal, lignes d'état, version et déconnexion.
+  //  - « La correction » : l'interrupteur de la correction automatique (un seul « Enregistrer », en pourtour seul tant que
+  //    rien n'a changé), « Réarmer » si une correction a échoué, « Relancer le parcours » du dossier des films.
+  //  - Projectionniste n'a aucun réglage secret (seul `corriger_auto`).
+  //  - Le Journal remplace le « Journal des corrections » : les corrections y sont reprises, sans perte (0.7.0).
+  //  - Aucun nom de variable, d'identifiant ni de date au format machine à l'écran.
   import { onMount } from 'svelte'
   import { api } from '$lib/api.js'
+  import { NOM_APPLI } from '$lib/config.js'
+  import { dateCourte, dateHeure } from '$lib/dates.ts'
+  import { nombre, pluriel } from '$lib/format.js'
+  import { maj, rafraichir } from '$lib/rafraichir.svelte.js'
   import { Button } from '$lib/components/ui/button/index.js'
-  import { dateCourte, nombre } from '$lib/format.js'
+  import Champ from '$lib/components/Champ.svelte'
+  import Interrupteur from '$lib/components/Interrupteur.svelte'
+  import Journal from '$lib/components/Journal.svelte'
   import ToutAjouter from '$lib/ToutAjouter.svelte'
-  import Repliable from '$lib/components/Repliable.svelte'
 
-  let { session, deconnecter } = $props()
+  let { session, deconnecter, onversion = () => {} } = $props()
 
-  // Nom affiché de chaque réglage d'usage
-  const NOMS = { corriger_auto: 'Corriger automatiquement les films trouvés' }
-  const nom = (cle) => NOMS[cle] ?? cle
-  const AVEC_REGLAGES = Object.keys(NOMS).length > 0
+  // Noms affichés des réglages : la table du serveur (`noms`, la même que celle du Journal) ; à défaut, celle d'ici.
+  // Jamais le nom technique d'une clé inconnue.
+  const NOMS_LOCAUX = { corriger_auto: 'Corriger automatiquement les films trouvés' }
+  let noms = $state({})
+  const nom = (cle) => noms[cle] ?? NOMS_LOCAUX[cle] ?? 'Un autre réglage'
 
   // ------------------------------------------------------------ réglages d'usage
   let reglages = $state(null)
   let brouillon = $state({ corriger_auto: false })
   let messageReglages = $state('')
   let enregistrement = $state(false)
-  const modifie = $derived(reglages && JSON.stringify(brouillon) !== JSON.stringify(reglages))
+  let journal = $state(null)           // le Journal est rechargé par journal.lire(), jamais recréé
+  const modifie = $derived(!!reglages && brouillon.corriger_auto !== reglages.corriger_auto)
+
+  function prendre(r, tableau) {
+    if (tableau) noms = tableau
+    reglages = { corriger_auto: !!r.corriger_auto }
+    brouillon = { ...reglages }
+  }
 
   async function lireReglages() {
     try {
-      reglages = (await api.get('/api/reglages')).reglages
-      brouillon = { ...reglages }
+      const rep = await api.get('/api/reglages')
+      prendre(rep.reglages, rep.noms)
     } catch (err) {
       messageReglages = err.message
     }
@@ -39,44 +53,40 @@
     e.preventDefault()
     enregistrement = true
     try {
-      reglages = (await api.put('/api/reglages', brouillon)).reglages
-      brouillon = { ...reglages }
-      messageReglages = 'Réglages enregistrés.'
+      prendre((await api.put('/api/reglages', { ...brouillon })).reglages)
+      messageReglages = 'Réglage enregistré.'
+      journal?.lire()
+      rafraichir()
     } catch (err) {
       messageReglages = err.message
     }
     enregistrement = false
-    lireResume()
   }
-  const horsFile = $derived(resume?.corrections?.file?.hors_file ?? 0)
 
-  // ------------------------------------------------------------ outils et parcours
+  // ------------------------------------------------------------ parcours et réarmement
   let resume = $state(null)
-  let erreurResume = $state('')
   let messageParcours = $state('')
   let enParcours = $state(false)
+  let messageRearmer = $state('')
+  let bloquees = $state(false)
 
   async function lireResume() {
-    try { resume = await api.get('/api/resume'); erreurResume = '' } catch (err) { erreurResume = err.message }
-    lireJournal()
+    try { resume = await api.get('/api/resume') } catch { /* le bloc se tait */ }
+    try { bloquees = !!(await api.get('/api/corrections')).bloquees } catch { /* idem */ }
   }
+  $effect(() => { maj.n; lireResume() })
+  const horsFile = $derived(resume?.corrections?.file?.hors_file ?? 0)
 
-  // ------------------------------------------------------------ corrections (palier 2)
-  let journal = $state(null)          // { corrections: [...], bloquees }
-  let messageRearmer = $state('')
-  async function lireJournal() {
-    try { journal = await api.get('/api/corrections') } catch { journal = null }
-  }
   async function rearmer() {
     try {
       await api.post('/api/corrections/rearmer')
       messageRearmer = 'Corrections réarmées.'
+      journal?.lire()
     } catch (err) {
       messageRearmer = err.message
     }
-    lireResume()
+    rafraichir()
   }
-  const ISSUES = { fait: 'faite', echec: 'échec', a_verifier: 'à vérifier', en_cours: 'en cours', remplacement: 'remplacement' }
 
   async function relancer() {
     enParcours = true
@@ -85,34 +95,37 @@
       const r = await api.post('/api/parcours')
       messageParcours = `Parcours terminé : ${nombre(r.vus)} fichiers vus, ${nombre(r.nouveaux)} nouveau${r.nouveaux > 1 ? 'x' : ''}, `
         + `${nombre(r.modifies)} modifié${r.modifies > 1 ? 's' : ''}, ${nombre(r.retires)} retiré${r.retires > 1 ? 's' : ''}`
-        + (r.relances ? `, ${nombre(r.relances)} échec${r.relances > 1 ? 's' : ''} remis en file` : '')
+        + (r.relances ? `, ${nombre(r.relances)} ${pluriel(r.relances, 'échec remis', 'échecs remis')} en file` : '')
         + (r.incomplet ? '. Un dossier n\'a pas pu être lu : rien n\'a été retiré.' : '.')
     } catch (err) {
       messageParcours = err.message
     }
     enParcours = false
-    lireResume()
+    rafraichir()
   }
 
-  const OUTILS = [['dovi_tool', 'dovi_tool'], ['mkvmerge', 'mkvmerge'], ['ffprobe', 'ffmpeg (ffprobe)']]
+  const OUTILS = [['dovi_tool', 'dovi_tool'], ['mkvmerge', 'mkvmerge'], ['ffprobe', 'ffmpeg']]
 
   // ------------------------------------------------------------ restaurer
-  let dates = $state(null)          // null : pas encore lu
+  let dates = $state(null)          // null : pas encore demandé
   let choisie = $state('')
   let apercu = $state(null)         // { le, version, differences }
   let confirmer = $state(false)
   let messageRestaurer = $state('')
   let attente = $state(false)
+  let lectureDates = $state(false)
 
   async function lireDates() {
     messageRestaurer = ''
+    lectureDates = true
     try {
       dates = (await api.get('/api/restaurer')).dates
-      if (dates.length && !choisie) choisir(dates[0])
+      if (dates.length && !choisie) await choisir(dates[0])
     } catch (err) {
       dates = []
       messageRestaurer = err.message
     }
+    lectureDates = false
   }
 
   async function choisir(le) {
@@ -132,9 +145,11 @@
     attente = true
     try {
       const r = await api.post('/api/restaurer', { le: choisie })
+      prendre(r.reglages)
       messageRestaurer = `${r.appliques.length} réglage${r.appliques.length > 1 ? 's' : ''} restauré${r.appliques.length > 1 ? 's' : ''}`
         + (r.ignores.length ? ` ; ignoré${r.ignores.length > 1 ? 's' : ''} (valeur d'une autre version) : ${r.ignores.map(nom).join(', ')}.` : '.')
       apercu = { ...apercu, differences: [] }
+      journal?.lire()
     } catch (err) {
       messageRestaurer = err.message
     }
@@ -150,176 +165,106 @@
     return String(v)
   }
 
-  const jour = (le) => new Date(le + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  // ------------------------------------------------------------ lignes d'état (GET /api/etat)
+  let etat = $state(null)
+  let erreurEtat = $state(false)
+  async function lireEtat() {
+    try { etat = await api.get('/api/etat') } catch { erreurEtat = true }
+  }
+  const lectureSeule = $derived(etat ? etat.lecture_seule : session.lecture_seule)
 
   onMount(() => {
-    lireResume()
     lireReglages()
-    if (AVEC_REGLAGES) lireDates()
+    lireEtat()
   })
 </script>
 
 <header class="mb-5">
-  <p class="etiquette">Projectionniste</p>
   <h1 class="titre">Réglages</h1>
 </header>
 
 <div class="grid gap-3 md:grid-cols-2 md:gap-4">
-  <section class="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5" aria-label="Parcours">
+  <section class="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="La correction">
     <div>
-      <h2 class="text-lg font-semibold">Parcours du dossier des films</h2>
-      <p class="mt-1 text-sm text-muted-foreground">
-        Au démarrage, puis une fois par jour. Un fichier inchangé n'est pas relu ; un fichier modifié l'est ; un fichier disparu est retiré.
-        Les échecs d'analyse sont remis en file par ce bouton.
+      <h2 class="text-intertitre font-semibold">La correction</h2>
+      <p class="mt-1 text-secondaire text-muted-foreground">
+        Une correction remplace le film par sa copie corrigée (sans réencodage) et met l'original dans la corbeille du dossier des films.
+        Rien n'est jamais effacé. L'analyse, elle, ne touche jamais aux films.
       </p>
     </div>
-    {#if resume?.dernier_parcours}
-      <p class="text-sm text-muted-foreground">
-        Dernier parcours : {dateCourte(resume.dernier_parcours.le)}, {nombre(resume.dernier_parcours.vus)} fichiers vus.
-      </p>
-    {/if}
-    <div class="flex flex-wrap items-center gap-3">
-      <Button size="lg" class="h-11 px-4" onclick={relancer} disabled={enParcours}>{enParcours ? 'Parcours en cours…' : 'Relancer le parcours'}</Button>
-      {#if messageParcours}<p class="min-w-0 text-sm" role="status">{messageParcours}</p>{/if}
-    </div>
-  </section>
 
-  <section class="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-5" aria-label="Écriture">
-    <h2 class="text-lg font-semibold">Écriture</h2>
-    <p class="text-sm">
-      {#if session.lecture_seule}
-        <span class="font-medium">Lecture seule</span> ({session.origine_lecture_seule}) : aucune correction.
-      {:else}
-        Corrections permises, sur ton bouton seulement.
-      {/if}
-    </p>
-    <p class="text-sm text-muted-foreground">
-      Une correction remplace le film par sa copie corrigée (sans réencodage) et met l'original dans la corbeille #recycle du dossier des films.
-      Rien n'est jamais effacé : la corbeille se vide selon ses réglages. L'analyse, elle, ne touche jamais aux films.
-    </p>
-    {#if journal?.bloquees}
-      <p class="text-sm text-destructive">Une correction a échoué : les corrections sont bloquées.</p>
-      <div><Button size="lg" class="h-11 px-4" onclick={rearmer}>Réarmer les corrections</Button></div>
-    {/if}
-    {#if messageRearmer}<p class="text-sm" role="status">{messageRearmer}</p>{/if}
-  </section>
-
-  <section class="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Réglages">
-    <div>
-      <h2 class="text-lg font-semibold">Réglages</h2>
-      <p class="mt-1 text-sm text-muted-foreground">Ils se changent ici. L'Anneau en garde une copie chaque nuit.</p>
-    </div>
     {#if !reglages}
-      <p class="text-sm text-muted-foreground" role="status">{messageReglages || 'Lecture des réglages…'}</p>
+      <p class="text-secondaire text-muted-foreground" role="status">{messageReglages || 'Lecture des réglages…'}</p>
     {:else}
       <form class="flex flex-col gap-3" onsubmit={enregistrer}>
-        <div class="flex items-center justify-between gap-3 text-sm">
+        <div class="flex items-center justify-between gap-3 text-secondaire">
           <span id="libelle-auto" class="min-w-0 font-medium">{nom('corriger_auto')}</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={brouillon.corriger_auto}
-            aria-labelledby="libelle-auto"
-            onclick={() => (brouillon.corriger_auto = !brouillon.corriger_auto)}
-            class="inline-flex h-11 w-14 shrink-0 items-center justify-center rounded-full"
-          >
-            <span class="relative inline-flex h-7 w-12 items-center rounded-full border transition-colors
-                         {brouillon.corriger_auto ? 'border-transparent bg-primary' : 'bg-muted'}">
-              <span class="inline-block size-5 rounded-full transition-transform
-                           {brouillon.corriger_auto ? 'translate-x-6 bg-primary-foreground' : 'translate-x-1 bg-foreground'}"></span>
-            </span>
-          </button>
+          <Interrupteur bind:coche={brouillon.corriger_auto} libelleId="libelle-auto" />
         </div>
-        <p class="text-sm text-muted-foreground">
+        <p class="text-secondaire text-muted-foreground">
           Allumé : chaque film trouvé « à corriger » à la fin de son analyse entre dans la file, puis il est corrigé à son tour,
           un film à la fois. Éteint : rien ne part sans ton bouton.
         </p>
         {#if reglages.corriger_auto && horsFile > 0 && !resume?.corrections?.refus?.length}
-          <p class="text-sm">Les films déjà « à corriger » n'y sont pas ajoutés d'office :</p>
-          <ToutAjouter n={horsFile} relire={lireResume} />
+          <p class="text-secondaire">Les films déjà « à corriger » n'y sont pas ajoutés d'office :</p>
+          <ToutAjouter n={horsFile} plein={false} relire={lireResume} />
         {/if}
         <div class="flex flex-wrap items-center gap-3">
-          <Button type="submit" size="lg" class="h-11 px-4" disabled={!modifie || enregistrement}>{enregistrement ? 'Enregistrement…' : 'Enregistrer'}</Button>
-          {#if messageReglages}<p class="text-sm" role="status">{messageReglages}</p>{/if}
+          <Button type="submit" attente={!modifie} disabled={enregistrement}>{enregistrement ? 'Enregistrement…' : 'Enregistrer'}</Button>
+          {#if messageReglages}<p class="text-secondaire" role="status">{messageReglages}</p>{/if}
         </div>
       </form>
     {/if}
-  </section>
 
-  <section class="flex min-w-0 flex-col gap-3 md:col-span-2" aria-label="Journal des corrections">
-    {#if !journal || journal.corrections.length === 0}
-      <div class="rounded-2xl border bg-card p-5">
-        <h2 class="text-lg font-semibold">Journal des corrections</h2>
-        <p class="mt-3 text-sm text-muted-foreground">Aucune correction pour l'instant.</p>
+    {#if bloquees}
+      <div class="flex flex-col items-start gap-2 border-t pt-4">
+        <p class="text-secondaire text-destructive">Une correction a échoué : les corrections sont bloquées.</p>
+        <Button variant="relancer" onclick={rearmer}>Réarmer les corrections</Button>
       </div>
-    {:else}
-      <Repliable titre="Journal des corrections" nombre={journal.corrections.length}>
-      <ul class="flex flex-col divide-y" aria-label="Corrections">
-        {#each journal.corrections as c (c.id)}
-          <li class="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-sm">
-            <span class="break-words font-medium">{c.titre}</span>
-            <span class="text-muted-foreground">
-              {dateCourte(c.debut)} · {ISSUES[c.etat] ?? c.etat}{c.duree_s ? ` · ${Math.round(c.duree_s / 60)} min` : ''}
-            </span>
-            {#if c.message}<span class="min-w-0 break-words text-muted-foreground">{c.message}</span>{/if}
-            {#if c.plex}<span class="min-w-0 break-words text-muted-foreground">{c.plex}</span>{/if}
-          </li>
-        {/each}
-      </ul>
-      </Repliable>
     {/if}
-  </section>
+    {#if messageRearmer}<p class="text-secondaire" role="status">{messageRearmer}</p>{/if}
 
-  <section class="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Outils">
-    <div>
-      <h2 class="text-lg font-semibold">Outils de l'image</h2>
-      <p class="mt-1 text-sm text-muted-foreground">Versions figées dans l'image, lues au démarrage.</p>
+    <div class="flex flex-col items-start gap-2 border-t pt-4">
+      <p class="text-secondaire text-muted-foreground">
+        Le dossier des films est parcouru au démarrage, puis une fois par jour : un fichier inchangé n'est pas relu, un fichier modifié l'est,
+        un fichier disparu est retiré. « Relancer le parcours » remet aussi en file les échecs d'analyse.
+        {#if resume?.dernier_parcours}Dernier parcours : {dateHeure(resume.dernier_parcours.le)}, {nombre(resume.dernier_parcours.vus)} fichiers vus.{/if}
+      </p>
+      <div class="flex flex-wrap items-center gap-3">
+        <Button variant="relancer" onclick={relancer} disabled={enParcours}>{enParcours ? 'Parcours en cours…' : 'Relancer le parcours'}</Button>
+        {#if messageParcours}<p class="min-w-0 text-secondaire" role="status">{messageParcours}</p>{/if}
+      </div>
     </div>
-    {#if resume}
-      <dl class="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-3">
-        {#each OUTILS as [cle, libelle]}
-          <div class="min-w-0">
-            <dt class="text-sm text-muted-foreground">{libelle}</dt>
-            <dd class="truncate font-medium tabular-nums">{resume.outils?.[cle] ?? 'absent'}</dd>
-          </div>
-        {/each}
-      </dl>
-    {:else}
-      <p class="text-sm text-muted-foreground" role="status">{erreurResume || 'Lecture des versions…'}</p>
-    {/if}
   </section>
 
-  {#if AVEC_REGLAGES}
   <section class="flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-5 md:col-span-2" aria-label="Restaurer les réglages">
     <div>
-      <h2 class="text-lg font-semibold">Restaurer les réglages</h2>
-      <p class="mt-1 text-sm text-muted-foreground">Reprendre les réglages d'un jour gardé par l'Anneau.</p>
+      <h2 class="text-intertitre font-semibold">Restaurer les réglages</h2>
+      <p class="mt-1 text-secondaire text-muted-foreground">Reprendre les réglages d'un jour gardé par l'Anneau. Seuls les réglages de l'appli changent.</p>
     </div>
     {#if dates === null}
-      <p class="text-sm text-muted-foreground" role="status">Lecture des sauvegardes…</p>
+      <div><Button variant="outline" onclick={lireDates} disabled={lectureDates}>{lectureDates ? 'Lecture…' : 'Voir les sauvegardes'}</Button></div>
     {:else if dates.length === 0}
-      <p class="text-sm text-muted-foreground" role="status">{messageRestaurer || "L'Anneau n'a encore aucune sauvegarde de Projectionniste."}</p>
-      <div><Button variant="outline" size="lg" class="h-11 px-4" onclick={lireDates}>Réessayer</Button></div>
+      <p class="text-secondaire text-muted-foreground" role="status">{messageRestaurer || "L'Anneau n'a encore aucune sauvegarde de cette appli."}</p>
+      <div><Button variant="outline" onclick={lireDates} disabled={lectureDates}>Vérifier</Button></div>
     {:else}
-      <label class="flex flex-col gap-1.5 text-sm">
-        Sauvegarde du
+      <Champ label="Sauvegarde du">
         <select
           id="date-sauvegarde"
           value={choisie}
           onchange={(e) => choisir(e.currentTarget.value)}
-          class="h-11 min-w-0 rounded-lg border border-input bg-card px-3 text-base outline-none focus:border-ring"
+          class="h-11 min-w-0 rounded-lg border border-input bg-card px-3 text-courant outline-none focus:border-ring md:h-10"
         >
-          {#each dates as d}<option value={d}>{jour(d)}</option>{/each}
+          {#each dates as d}<option value={d}>{dateCourte(d)}</option>{/each}
         </select>
-      </label>
+      </Champ>
       {#if apercu}
         {#if apercu.differences.length === 0}
-          <p class="text-sm text-muted-foreground">Rien ne diffère des réglages actuels.</p>
+          <p class="text-secondaire text-muted-foreground">Rien ne diffère des réglages actuels.</p>
         {:else}
-          <Repliable titre="Différences" nombre={apercu.differences.length}>
-          <ul class="flex flex-col divide-y" aria-label="Différences">
+          <ul class="flex flex-col divide-y rounded-xl border" aria-label="Différences">
             {#each apercu.differences as d}
-              <li class="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-sm">
+              <li class="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-secondaire">
                 <span class="font-medium">{nom(d.cle)}</span>
                 <span class="min-w-0 break-words text-muted-foreground">
                   {valeur(d.actuel)} <span aria-hidden="true">→</span><span class="sr-only">devient</span> <span class="text-foreground">{valeur(d.sauve)}</span>
@@ -327,25 +272,40 @@
               </li>
             {/each}
           </ul>
-          </Repliable>
           {#if confirmer}
             <div class="flex flex-wrap items-center gap-2" role="group" aria-label="Confirmer la restauration">
-              <span class="text-sm">Remplacer {apercu.differences.length} réglage{apercu.differences.length > 1 ? 's' : ''} ?</span>
-              <Button size="lg" class="h-11 px-4" onclick={restaurer} disabled={attente}>Confirmer</Button>
-              <Button variant="outline" size="lg" class="h-11 px-4" onclick={() => (confirmer = false)}>Annuler</Button>
+              <span class="text-secondaire">Remplacer {apercu.differences.length} réglage{apercu.differences.length > 1 ? 's' : ''} ?</span>
+              <Button variant="valider" onclick={restaurer} disabled={attente}>Confirmer</Button>
+              <Button variant="outline" onclick={() => (confirmer = false)}>Annuler</Button>
             </div>
           {:else}
-            <div><Button variant="outline" size="lg" class="h-11 px-4" onclick={() => (confirmer = true)}>Restaurer</Button></div>
+            <div><Button onclick={() => (confirmer = true)}>Restaurer</Button></div>
           {/if}
         {/if}
       {/if}
-      {#if messageRestaurer}<p class="text-sm" role="status">{messageRestaurer}</p>{/if}
+      {#if messageRestaurer}<p class="text-secondaire" role="status">{messageRestaurer}</p>{/if}
     {/if}
   </section>
-  {/if}
+
+  <div class="min-w-0 md:col-span-2"><Journal bind:this={journal} onchange={() => { lireReglages(); rafraichir() }} /></div>
+
+  <section class="rounded-2xl border bg-card p-5 md:col-span-2" aria-label="État">
+    <h2 class="text-intertitre font-semibold">État</h2>
+    <dl class="mt-3 grid gap-x-6 gap-y-2 text-secondaire sm:grid-cols-[auto_1fr]">
+      <dt class="text-muted-foreground">Données</dt>
+      <dd>{#if etat}{etat.donnees_ecriture ? 'écriture possible' : 'écriture refusée'}{:else if erreurEtat}état indisponible{:else}lecture…{/if}</dd>
+      <dt class="text-muted-foreground">Écriture</dt>
+      <dd>{lectureSeule ? 'lecture seule' : 'permise'}</dd>
+      <dt class="text-muted-foreground">Outils de l'image</dt>
+      <dd class="min-w-0 break-words tabular-nums">{#if resume}{OUTILS.map(([cle, libelle]) => `${libelle} ${resume.outils?.[cle] ?? 'absent'}`).join(' · ')}{:else}lecture…{/if}</dd>
+    </dl>
+    {#if lectureSeule}
+      <p class="mt-2 text-secondaire text-muted-foreground">L'appli lit tout mais n'écrit nulle part hors de chez elle : aucune correction. Les réglages restent modifiables : ils sont à l'appli.</p>
+    {/if}
+  </section>
 </div>
 
-<p class="mt-6 flex items-center justify-between gap-3 text-sm text-muted-foreground">
-  <span>Projectionniste {session.version}</span>
-  <Button variant="outline" size="lg" class="h-11 px-4" onclick={deconnecter}>Se déconnecter</Button>
+<p class="mt-6 flex items-center justify-between gap-3 text-secondaire text-muted-foreground">
+  <Button variant="ghost" onclick={onversion} aria-haspopup="dialog" aria-label={`Nouveautés de la version ${session.version}`}>{NOM_APPLI} {session.version}</Button>
+  <Button variant="outline" onclick={deconnecter}>Se déconnecter</Button>
 </p>

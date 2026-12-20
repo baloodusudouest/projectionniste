@@ -98,6 +98,8 @@ class Controleur:
         self._reveil_stock = asyncio.Event()
         self.en_cours: int | None = None
         self.reglages_radarr: dict | None = None
+        # 0.7.0 : journal commun. noter(quoi, phrase, origine) ; origine « externe » (le webhook de Radarr). Jamais bloquant.
+        self.noter = lambda quoi, phrase, origine="externe": None
 
     # ---------------------------------------------------------------- réception
 
@@ -163,9 +165,22 @@ class Controleur:
         finally:
             self.en_cours = None
         self.base.noter_controle(cid, action=action, message=message, langue=langue)
+        self._journaliser(ligne["titre"], action)
         if action == "ecarte":
             journal.warning("langue : sortie écartée (VFQ seul), contrôle %d", cid)
         return action
+
+    def _journaliser(self, titre: str, action: str) -> None:
+        """Au journal commun : seulement ce qui a écrit chez Radarr ou Bazarr (sortie écartée, sous-titres demandés)."""
+        phrase = {"ecarte": f"Sortie de « {titre} » écartée : seulement du québécois (liste noire, fichier dans la corbeille "
+                            "de Radarr, nouvelle recherche).",
+                  "sous_titres": f"Sous-titres français demandés à Bazarr pour « {titre} »."}.get(action)
+        if phrase is None:
+            return
+        try:
+            self.noter("langue", phrase, "externe")
+        except Exception as exc:                      # noqa: BLE001 — le journal ne casse jamais un contrôle
+            journal.warning("journal : ligne de langue non écrite (%s)", maison.message_erreur(exc))
 
     def _traiter(self, evt: dict) -> tuple[str, str, str | None]:
         chemin = _chemin_local(evt["chemin"], self.cfg.radarr_racine, self.cfg.films_root)

@@ -11,6 +11,8 @@ POST /api/parcours, /api/reglages et /api/restaurer, /externe/sauvegarde (jeton 
 /api/maison/services et /api/maison/services/{id}/verifier (contrat 3),
 0.5.0 : file de corrections (POST /api/films/{id}/corriger ajoute à la file, POST /api/file/tout,
 POST /api/file/{id}/retirer ; état dans /api/resume), réglage « corriger_auto », puis l'interface.
+0.7.0 (socle 0.17.1) : /api/etat, /api/changelog, /api/journal… (journal commun), GET /api/films/{id} (fiche du film),
+POST /api/films/{id}/verdict, /relancer, /ignorer, /retelecharger ; /api/reglages rend aussi « noms ».
 """
 from __future__ import annotations
 
@@ -22,14 +24,15 @@ import logging
 import os
 import re
 import time
+import sqlite3
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, correction, maison, outils, regles, vfq
+from . import __version__, correction, fiche, journal as historique, liens, maison, outils, regles, vfq
 from .analyse import (TACHE_ANALYSE, TACHE_PARCOURS, PERIODE_PARCOURS_S, Moteur, ParcoursEnCours,
                       purger_travail)
 from .auth import COMMUN, DUREE, Sessions, en_https
@@ -38,7 +41,7 @@ from .bazarr import Bazarr
 from .config import APPLI, Config, charger
 from .parcours import ErreurParcours
 from .plex import Plex
-from .radarr import Radarr
+from .radarr import ErreurRadarr, Radarr
 
 ETAT: dict = {}
 PUBLIQUES = ("/api/connexion", "/api/session")
@@ -60,7 +63,14 @@ OCTETS_PAR_GO = 1024 ** 3
 # sauvegardé chaque nuit par l'Anneau comme tout réglage d'usage.
 REGLAGES_DEFAUTS: dict = {"corriger_auto": False}
 REGLAGES_VARIABLES: dict = {}
-EXCLUS_SAUVEGARDE: tuple[str, ...] = ()
+# 0.7.0 (charte § 3.9) : Projectionniste n'a AUCUN réglage d'usage secret (le seul réglage est « corriger_auto »). Les
+# jetons de Plex, Radarr, Bazarr et du webhook vivent dans la stack (Config), jamais dans reglages.json ni dans une
+# réponse de l'API. La liste est explicite, même vide : un futur réglage secret y entrerait, et le test
+# test_secrets_jamais_dans_l_api le vérifie.
+REGLAGES_SECRETS: tuple[str, ...] = ()
+# Libellés du journal et de l'écran Réglages : une seule table (le serveur la rend dans GET /api/reglages, « noms »)
+REGLAGES_LIBELLES: dict = {"corriger_auto": "Correction automatique"}
+EXCLUS_SAUVEGARDE: tuple[str, ...] = tuple(k for k in REGLAGES_SECRETS if not maison.est_secret(k))
 JOUR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TACHE_CORRECTION = correction.TACHE_CORRECTION
 
@@ -74,6 +84,65 @@ def _lire_generation(cfg: Config) -> int:
         return int(_fichier_generation(cfg).read_text().strip())
     except (OSError, ValueError):
         return 0
+
+
+def _essai_ecriture(dossier: Path) -> str:
+    """Écrit un fichier d'essai puis l'efface. « ok » ; « ecriture » : l'écriture est refusée (volume plein, en lecture
+    seule, parti) ; « effacement » : l'écriture passe mais le fichier d'essai ne s'efface pas (le dossier reste utilisable)."""
+    essai = dossier / ".essai-ecriture"
+    try:
+        essai.write_text("ok")
+    except OSError:
+        return "ecriture"
+    try:
+        essai.unlink()
+    except OSError:
+        return "effacement"
+    return "ok"
+
+
+def _inscriptible(dossier: Path) -> bool:
+    resultat = _essai_ecriture(dossier)
+    if resultat == "effacement":
+        journal.warning("le dossier de données accepte l'écriture mais pas l'effacement du fichier d'essai")
+    return resultat != "ecriture"
+
+
+TACHE_DONNEES = "ecriture-du-dossier"
+PERIODE_DONNEES_S = 3600
+ID_TUILE_DONNEES = "donnees"
+
+
+def verifier_donnees() -> bool:
+    """Essaie d'écrire dans le dossier de données (fichier d'essai créé puis retiré) et garde le résultat dans ETAT.
+    Au démarrage, puis toutes les heures (tâche « ecriture-du-dossier »). Un refus devient une tuile « À traiter », ET
+    le tour échoue (OSError) : la tâche passe en erreur dans /health. Un fichier d'essai qui ne s'efface pas n'est pas
+    un refus d'écriture (avertissement seulement)."""
+    cfg = ETAT.get("cfg")
+    if cfg is None:
+        return False
+    avant = ETAT.get("donnees_ecriture")
+    ok = _inscriptible(cfg.data)
+    ETAT["donnees_ecriture"] = ok
+    if avant is not ok and "a_traiter" in ETAT:
+        ETAT["a_traiter"].oublier()          # l'« À traiter » se recalcule à la prochaine lecture
+    if not ok:
+        journal.warning("le dossier de données refuse l'écriture")
+        raise OSError("le dossier de données refuse l'écriture")
+    return ok
+
+
+async def surveiller_donnees(dormir=asyncio.sleep, tours: int | None = None) -> None:
+    """Boucle d'une heure (tâche régulière du registre TACHES) ; `dormir` et `tours` servent aux tests."""
+    fait = 0
+    while tours is None or fait < tours:
+        await dormir(PERIODE_DONNEES_S)
+        try:
+            async with maison.TACHES.tour_async(TACHE_DONNEES):
+                await asyncio.to_thread(verifier_donnees)
+        except Exception as exc:                                  # noqa: BLE001 — la boucle ne meurt pas
+            journal.warning("essai d'écriture du dossier de données raté (%s)", maison.message_erreur(exc))
+        fait += 1
 
 
 def _racine_lisible(cfg: Config) -> bool:
@@ -91,7 +160,18 @@ async def cycle(app: FastAPI):
     remises += base.appliquer_version_regles(regles.VERSION_REGLES)   # règles changées : les états concernés repartent
     if remises:
         journal.warning("%d analyse(s) interrompue(s) remise(s) en file", remises)
-    for message in correction.reprendre(base, cfg.films_root):   # correction interrompue : terminée ou annulée
+    # 0.7.0 : le Journal s'ouvre AVANT la reprise des corrections interrompues : chaque cas de reprise y laisse une ligne
+    # lisible. Si la base du journal ne s'ouvre pas, l'appli démarre quand même (journal absent, routes en 503).
+    ETAT["journal"] = app.state.journal = None
+    try:
+        ETAT["journal"] = app.state.journal = historique.Journal(cfg.data / "journal.db")
+        ETAT["journal"].annuleur("reglage", _defaire_reglage)
+        ETAT["journal"].annuleur("verdict", _defaire_changement_film)
+        ETAT["journal"].annuleur("ignorer", _defaire_changement_film)
+    except (OSError, sqlite3.Error) as exc:
+        journal.warning("journal indisponible (%s)", maison.message_erreur(exc))
+    ETAT["base"] = base                                   # _noter et les annuleurs lisent ETAT
+    for message in correction.reprendre(base, cfg.films_root, noter=_noter_reprise):   # correction interrompue : terminée ou annulée
         journal.warning("reprise : %s", message)
     rattrapes = base.rattrapage_0_5_1()            # 0.5.1, une seule fois : faux contrôles rouges remis « à corriger »
     rattrapes += base.rattrapage_0_5_2()           # 0.5.2, une seule fois : son décalé de 2 à 5 ms, corrections arrêtées
@@ -115,8 +195,12 @@ async def cycle(app: FastAPI):
     ETAT.update(cfg=cfg, sessions=Sessions(APPLI, cfg.password, _lire_generation(cfg)),
                 demarrage=datetime.now().astimezone(), debut=time.monotonic(), base=base, moteur=moteur,
                 versions=await asyncio.to_thread(outils.versions))
-    reglages = maison.Reglages(cfg.data / "reglages.json", REGLAGES_DEFAUTS, REGLAGES_VARIABLES)
+    reglages = maison.Reglages(cfg.data / "reglages.json", REGLAGES_DEFAUTS, REGLAGES_VARIABLES, REGLAGES_SECRETS)
+    for k in reglages.repris:      # le nom seulement : la valeur peut être personnelle
+        journal.warning("réglage « %s » repris de la variable %s (dernière lecture de cette variable)", k, REGLAGES_VARIABLES[k])
     ETAT["reglages"] = reglages
+    ETAT["a_traiter"] = A_TRAITER
+    ETAT["annuaire"] = liens.Annuaire()                      # 0.7.0 : liens Radarr et Plex de la fiche (10 min)
     ETAT.setdefault("lire_anneau", None)           # les tests y mettent un faux Anneau (argument lire= de maison)
     maison.TACHES.declarer(TACHE_PARCOURS, PERIODE_PARCOURS_S)
     maison.TACHES.declarer(TACHE_ANALYSE, type="demande")
@@ -126,11 +210,28 @@ async def cycle(app: FastAPI):
     repris = controleur.reprendre()                # contrôles d'import restés en attente : de nouveau en file
     if repris:
         journal.warning("%d contrôle(s) de langue repris", repris)
-    taches: list[asyncio.Task] = []
+    # 0.7.0 : le dossier de données s'essaie d'abord (au démarrage puis toutes les heures) ; un refus fait échouer le tour,
+    # jamais le démarrage
+    maison.TACHES.declarer(TACHE_DONNEES, PERIODE_DONNEES_S)
+    try:
+        with maison.TACHES.tour(TACHE_DONNEES):
+            verifier_donnees()
+    except OSError:
+        pass                                  # déjà dit : ETAT["donnees_ecriture"] vaut False, la tâche est en erreur
+    radarr.garde_ecriture = lambda: exiger_ecriture("Radarr")   # second refus de lecture seule, au plus près de l'écriture
+    if ETAT["journal"] is not None:
+        j = ETAT["journal"]
+        atelier.noter = _noter_atelier
+        atelier.marquer = lambda cid: j.migrer([], f"correction-{cid}")      # déjà écrite au Journal : jamais reprise en double
+        controleur.noter = _noter_controleur
+        _reprendre_anciennes_corrections(base, j)
+    taches: list[asyncio.Task] = [asyncio.create_task(surveiller_donnees())]
+    if ETAT["journal"] is not None:
+        taches.append(asyncio.create_task(ETAT["journal"].planifier_purge()))
     if cfg.taches_de_fond:
-        taches = [asyncio.create_task(moteur.boucle_parcours()), asyncio.create_task(moteur.boucle_analyse()),
-                  asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, HEURE_COPIE)),
-                  asyncio.create_task(controleur.boucle()), asyncio.create_task(controleur.boucle_stock())]
+        taches += [asyncio.create_task(moteur.boucle_parcours()), asyncio.create_task(moteur.boucle_analyse()),
+                   asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, HEURE_COPIE)),
+                   asyncio.create_task(controleur.boucle()), asyncio.create_task(controleur.boucle_stock())]
     ETAT["taches"] = taches
     atelier.brancher(asyncio.get_running_loop(), demarrer=cfg.taches_de_fond)   # file non vide au démarrage : reprise
     try:
@@ -155,10 +256,157 @@ async def garde(request: Request, appel):
     if chemin.startswith("/api/"):
         if chemin not in PUBLIQUES and not ETAT["sessions"].connecte(request.cookies):
             return JSONResponse({"detail": "Connexion nécessaire."}, status_code=401)
+        # 0.7.0 : toute écriture venue d'un autre site est refusée, quelle que soit la route (journal, parcours, réglages…)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and chemin != "/api/connexion":
+            try:
+                _origine_permise(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
     reponse = await appel(request)
     if chemin.startswith(("/api/", "/externe/")):
         reponse.headers["Cache-Control"] = "no-store"
     return reponse
+
+
+class LectureSeule(Exception):
+    """Écriture refusée : l'appli tourne en lecture seule (PROJECTIONNISTE_LECTURE_SEULE ou MAISON_LECTURE_SEULE)."""
+
+
+def exiger_ecriture(quoi: str = "") -> None:
+    """À appeler en tête de toute route qui écrit chez un service extérieur (ici : Radarr). Le refus arrive avant toute
+    trace dans le journal."""
+    if ETAT["cfg"].lecture_seule:
+        raise LectureSeule(f"Mode lecture seule : rien n'est écrit{' dans ' + quoi if quoi else ''}.")
+
+
+@app.exception_handler(LectureSeule)
+async def _lecture_seule(_: Request, exc: LectureSeule):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+# ================================================================ journal commun (0.7.0, charte § 11)
+# Une ligne par chose faite, en phrase du quotidien. Origines du journal commun : « ecran » (un geste de l'écran),
+# « automatique » (une tâche de fond : la file, l'analyse), « externe » (le webhook de Radarr, l'Anneau).
+# Chaque ligne qui parle d'un film porte son numéro dans `apres` : {"film": 12} (l'historique de la fiche les relit).
+
+def _noter(quoi: str, phrase: str, origine: str = "ecran", film_id: int | None = None, service: str | None = None,
+           avant: dict | None = None, apres: dict | None = None, annulable: bool = False, detail: str | None = None):
+    """Écrit au journal ; rend le numéro de la ligne (None si le journal est absent ou en panne : une panne du journal
+    n'empêche jamais le geste, il est déjà fait)."""
+    j = ETAT.get("journal")
+    if j is None:
+        return None
+    if film_id is not None:
+        apres = {**(apres or {}), "film": int(film_id)}
+        if annulable:
+            avant = {**(avant or {}), "film": int(film_id)}
+    try:
+        return j.ecrire(quoi, phrase, origine, service, avant=avant, apres=apres, annulable=annulable, detail=detail)
+    except Exception as exc:                                       # noqa: BLE001
+        journal.warning("geste fait, mais non noté au journal (%s)", maison.message_erreur(exc))
+        return None
+
+
+def _noter_atelier(quoi: str, phrase: str, origine: str = "automatique", film_id: int | None = None, detail: str | None = None):
+    return _noter(quoi, phrase, origine, film_id, detail=detail)
+
+
+def _noter_controleur(quoi: str, phrase: str, origine: str = "externe"):
+    return _noter(quoi, phrase, origine, service="radarr")
+
+
+def _libelle_reglage(cle: str) -> str:
+    return REGLAGES_LIBELLES.get(cle, "Un réglage")
+
+
+def _noter_reglages(avant: dict, apres: dict, debut: str = "Réglage modifié") -> None:
+    """Écrit au journal ce qui a changé : une ligne annulable pour les réglages ordinaires, une ligne qui ne garde AUCUNE
+    valeur (et n'est pas annulable) pour les secrets (il n'y en a pas ici, mais la règle est commune)."""
+    changes = [k for k in apres if apres[k] != avant.get(k)]
+    ordinaires = [k for k in changes if k not in REGLAGES_SECRETS]
+    secrets = [k for k in changes if k in REGLAGES_SECRETS]
+    if ordinaires:
+        noms = ", ".join(_libelle_reglage(k) for k in ordinaires)
+        _noter("reglage", f"{debut} : {noms}", "ecran", avant={k: avant.get(k) for k in ordinaires},
+               apres={k: apres[k] for k in ordinaires}, annulable=True)
+    if secrets:
+        noms = ", ".join(_libelle_reglage(k) for k in secrets)
+        _noter("reglage-secret", f"{debut} : {noms}", "ecran")
+
+
+def _defaire_reglage(avant, apres) -> None:
+    """Annuleur du journal : remet l'ancienne valeur seulement si la valeur actuelle est encore celle d'après (vérifié et
+    écrit sous le même verrou). Permis en lecture seule : les réglages sont internes à l'appli (charte § 8)."""
+    try:
+        ETAT["reglages"].changer_si(apres or {}, avant or {})
+    except maison.ValeurChangee as exc:
+        raise historique.PlusAnnulable("Ce réglage a changé depuis : rien n'a été remis.") from exc
+
+
+def _defaire_changement_film(avant, apres) -> None:
+    """Annuleur du verdict et d'« Ignorer » : remet l'état d'avant SEULEMENT si le film est encore tel que la ligne l'a
+    laissé (même fichier, même état, même verdict, même « ignoré »). Vérification et écriture dans une seule transaction."""
+    avant, apres = avant or {}, apres or {}
+    film_id = apres.get("film")
+    if not film_id or "film" not in avant:
+        raise historique.PlusAnnulable("Cette ligne ne peut plus être annulée.")
+    base: Base = ETAT["base"]
+    if base.film(film_id) is None:
+        raise historique.PlusAnnulable("Ce film n'est plus dans la liste : rien n'a été remis.")
+    attendu = {k: apres[k] for k in ("etat", "verdict", "ignore", "signature") if k in apres}
+    nouveau = {k: avant[k] for k in ("etat", "raisons", "verdict", "verdict_le", "ignore") if k in avant}
+    if not base.changer_si(film_id, attendu, nouveau):
+        raise historique.PlusAnnulable("Ce film a changé depuis : rien n'a été remis.")
+
+
+def _noter_reprise(film_id: int, phrase: str, detail: str | None = None):
+    return _noter("reprise", phrase, "automatique", film_id, detail=detail)
+
+
+def _cles_migrees(j) -> set[str]:
+    """Les clés de reprise déjà posées dans journal.db (table `migrations` du module commun)."""
+    try:
+        c = sqlite3.connect(f"file:{j.chemin}?mode=ro", uri=True, timeout=5)
+        try:
+            return {r[0] for r in c.execute("SELECT cle FROM migrations")}
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return set()
+
+
+def _reprendre_anciennes_corrections(base: Base, j) -> None:
+    """Migration sans perte (S2) : toute correction de la table `corrections` qui n'est pas encore au Journal y entre,
+    NON annulable et jamais purgée. Une clé stable par correction (`correction-<id>`, table `migrations` du journal) : pas de
+    marque globale. Une correction faite par l'appli depuis la 0.7.0 pose sa clé dès son début (`Atelier.marquer`) : elle
+    n'est jamais reprise en double. Une base de corrections restaurée en arrière, ou un journal refait, se rattrape donc
+    seul au démarrage suivant. `journal.migrer` ne sait pas ranger {"film": id} : ces lignes n'ont pas de numéro de film
+    (elles n'apparaissent pas dans l'historique d'une fiche). Toute erreur est notée, jamais bloquante."""
+    try:
+        deja = _cles_migrees(j)
+        for r in reversed(base.corrections(limite=100000)):            # de la plus ancienne à la plus récente
+            cle = f"correction-{r['id']}"
+            if cle in deja:
+                continue
+            nom = fiche.libelle_titre(r["titre"])
+            message = (r["message"] or "").strip()
+            if r["etat"] == "fait":
+                phrase = f"Corrigé : « {nom} »."
+            elif r["etat"] == "echec":
+                phrase = f"Échec : la correction de « {nom} » a été refusée" + (f". {message}" if message else ".")
+            elif r["etat"] == "a_verifier":
+                phrase = f"Correction de « {nom} » arrêtée, à vérifier" + (f" : {message}" if message else ".")
+            else:
+                phrase = f"Correction de « {nom} » commencée."
+            dans_la_phrase = bool(message) and message in phrase                # pas deux fois le même texte
+            detail = " ; ".join(x for x in (
+                f"Durée : {int((r['duree_s'] or 0) // 60)} min" if r["duree_s"] else "",
+                f"Étape : {r['etape']}" if r["etape"] else "", r["plex"] or "",
+                "" if dans_la_phrase else message) if x)
+            j.migrer([{"phrase": phrase, "le": r["fin"] or r["debut"], "origine": "ecran", "service": None,
+                       "detail": detail or None}], cle)
+    except Exception as exc:                                       # noqa: BLE001
+        journal.warning("reprise des anciennes corrections au journal ratée (%s)", maison.message_erreur(exc))
 
 
 # ================================================================ fiche « Connexion » (contrat 3)
@@ -245,13 +493,29 @@ def _session_ok(r) -> bool:
     return "sessions" in ETAT and ETAT["sessions"].connecte(r.cookies)
 
 
+def _originaux_a_remettre() -> list[dict]:
+    """Les films dont l'original est à remettre à la main : un film reste dans la liste tant que son fichier n'est pas
+    revenu à son chemin (la liste se vide d'elle-même quand c'est fait)."""
+    base: Base | None = ETAT.get("base")
+    if base is None:
+        return []
+    tous = base.originaux_a_remettre()
+    restants = [x for x in tous if not os.path.lexists(x.get("chemin", ""))]
+    if len(restants) != len(tous):
+        try:
+            base.garder_originaux_a_remettre(restants)
+        except sqlite3.Error:
+            pass
+    return restants
+
+
 def _tuiles_a_traiter() -> list[dict]:
     """Contrat 4 : les tuiles de l'écran « À traiter », avec le MÊME calcul que l'écran (GET /api/resume :
-    compteurs par état, puis `langue` de _resume_langue). Les ids sont ceux des éléments de l'écran. Ne sont pas
+    `a_traiter`, c'est-à-dire les états sans les films ignorés, puis `langue` de _resume_langue, puis `donnees_ecriture`). Les ids sont ceux des éléments de l'écran. Ne sont pas
     publiés : « VFQ écartés » et « VFQ dans le stock », qui informent sans rien attendre de Julien."""
-    c = ETAT["base"].compteurs()
+    c = ETAT["base"].compteurs_a_traiter()          # 0.7.0 : sans les films ignorés
     langue = _resume_langue()
-    return [
+    tuiles = [
         {"id": "a-corriger", "nom": "À corriger", "nombre": c.get("a_corriger", 0)},
         {"id": "echec-correction", "nom": "Échecs de correction", "nombre": c.get("echec_correction", 0)},
         {"id": "a-verifier", "nom": "À vérifier", "nombre": c.get("a_verifier", 0)},
@@ -260,6 +524,12 @@ def _tuiles_a_traiter() -> list[dict]:
          "nombre": langue["controles"].get("signale", 0) + langue["controles"].get("echec", 0)},
         {"id": "langue-equipes", "nom": "Équipes à exclure", "nombre": langue["equipes"]},
     ]
+    restants = _originaux_a_remettre()
+    if restants:                                    # 0.7.0 : une reprise n'a pas pu remettre l'original depuis la corbeille
+        tuiles.append({"id": "original-a-remettre", "nom": "Original à remettre", "nombre": len(restants)})
+    if not ETAT.get("donnees_ecriture", True):      # 0.7.0 : le dossier de données refuse l'écriture (jamais acceptable)
+        tuiles.append({"id": ID_TUILE_DONNEES, "nom": "Dossier de données", "nombre": 1})
+    return tuiles
 
 
 # Contrat 4 (socle 0.12.0) : « À traiter » lu par l'Anneau, monté après la garde comme les fiches.
@@ -284,7 +554,7 @@ def sante(request: Request):
     # Des nombres, jamais de titre : la route est publique.
     session_ok = "sessions" in ETAT and ETAT["sessions"].connecte(request.cookies)
     base: Base | None = ETAT.get("base")
-    c = base.compteurs() if base else {}
+    c = base.compteurs_a_traiter() if base else {}
     return {"ok": True, "version": __version__, **maison.sante(request, session_ok=session_ok),
             "analyses": base.nombre_analyses() if base else 0,
             "a_corriger": c.get("a_corriger", 0), "a_verifier": c.get("a_verifier", 0),
@@ -328,6 +598,27 @@ def deconnexion():
     return r
 
 
+# ================================================================ état du dossier de données et de l'écriture (0.7.0)
+
+@app.get("/api/etat")
+def etat():
+    cfg: Config = ETAT["cfg"]
+    return {"donnees_ecriture": bool(ETAT.get("donnees_ecriture")), "lecture_seule": cfg.lecture_seule,
+            "origine_lecture_seule": cfg.origine_lecture_seule}
+
+
+# ================================================================ journal des versions (0.7.0)
+
+CHANGELOG = Path(__file__).resolve().parent.parent / "CHANGELOG.md"    # dans l'image : /app/CHANGELOG.md (Dockerfile)
+
+
+@app.get("/api/changelog")
+def changelog():
+    """Les 10 dernières versions (Markdown brut, jamais d'HTML) : {"version", "versions": [{version, date, titre, texte}]}."""
+    cfg: Config = ETAT["cfg"]
+    return {"version": __version__, "versions": maison.lire_changelog(cfg.changelog or CHANGELOG, 10)}
+
+
 # ================================================================ films
 
 def _film(ligne, positions: dict | None = None) -> dict:
@@ -348,21 +639,118 @@ def _film(ligne, positions: dict | None = None) -> dict:
         profil_libelle = f"8.{ligne['compat']}"
     else:
         profil_libelle = str(profil) if profil is not None else None
-    return {"id": ligne["id"], "titre": ligne["titre"], "fichier": ligne["fichier"], "taille": ligne["taille"],
-            "largeur": ligne["largeur"], "hauteur": ligne["hauteur"], "codec": ligne["codec"],
+    echec = None
+    if ligne["etat"] == "echec":                    # 0.7.0 : l'échec en phrase lisible, le texte brut replié dans « detail »
+        premiere = str(raisons[0]) if raisons else ""
+        echec = {**fiche.phrase_echec(premiere), "cause": fiche.cause_echec(premiere)}
+        raisons = [echec["phrase"]]
+    raisons = fiche.moderniser_dates(raisons)            # « le 20/12/2026 à 14:05 » -> « le 20 déc. 2026 à 14:05 »
+    return {"id": ligne["id"], "titre": ligne["titre"], "titre_affiche": fiche.libelle_titre(ligne["titre"]),
+            "taille": ligne["taille"], "largeur": ligne["largeur"], "hauteur": ligne["hauteur"], "codec": ligne["codec"],
             "profil": profil_libelle, "images": ligne["images"], "plages": plages,
             "etat": ligne["etat"], "etat_libelle": regles.ETATS.get(ligne["etat"], ligne["etat"]),
-            "raisons": raisons, "duree_s": ligne["duree_s"], "analyse_le": ligne["analyse_le"],
+            "raisons": raisons, "echec": echec, "duree_s": ligne["duree_s"], "analyse_le": ligne["analyse_le"],
             "signature": f"{ligne['taille']}-{ligne['mtime_ns']}", "vu_projecteur": ligne["vu_projecteur"],
+            "verdict": ligne["verdict"], "ignore": bool(ligne["ignore"]),
             "file_position": (positions or {}).get(ligne["id"])}
 
 
 @app.get("/api/films")
-def lister_films(etat: str = "", q: str = "", limite: int = 200, decalage: int = 0):
-    lignes, total = ETAT["base"].films(etat=etat, recherche=q, limite=limite, decalage=decalage)
+def lister_films(etat: str = "", q: str = "", limite: int = 200, decalage: int = 0, ignores: str = ""):
+    """0.7.0 : plus de nom de fichier ni de chemin dans la liste (seulement dans la fiche) ; `titre_affiche`, `verdict`,
+    `ignore` ; `ignores=non` écarte les films ignorés (l'écran À traiter), `ignores=oui` ne garde qu'eux."""
+    if ignores not in ("", "oui", "non"):
+        raise HTTPException(400, "« ignores » vaut « oui » ou « non ».")
+    lignes, total = ETAT["base"].films(etat=etat, recherche=q, limite=limite, decalage=decalage, ignores=ignores)
     positions = ETAT["base"].file_positions()
     # « occupe » : une correction tourne ou la file n'est pas vide → le bouton du film dit « Ajouter à la file »
     return {"total": total, "films": [_film(r, positions) for r in lignes], "occupe": ETAT["atelier"].occupe()}
+
+
+def _historique_du_film(film_id: int, n: int = 20) -> list[dict]:
+    """Les lignes du journal qui parlent de ce film (20 au plus, la plus récente d'abord) : relues dans journal.db, où
+    chaque ligne d'un film porte {"film": numéro} dans `apres`. Jamais d'erreur : journal absent ou illisible = liste vide."""
+    j = ETAT.get("journal")
+    if j is None:
+        return []
+    try:
+        c = sqlite3.connect(f"file:{j.chemin}?mode=ro", uri=True, timeout=5)
+        c.row_factory = sqlite3.Row
+        try:
+            lignes = c.execute("SELECT id, le, phrase, origine, annulable, annulee, detail FROM lignes "
+                               "WHERE json_extract(apres, '$.film') = ? ORDER BY ts DESC, id DESC LIMIT ?",
+                               (int(film_id), int(n))).fetchall()
+        finally:
+            c.close()
+    except sqlite3.Error as exc:
+        journal.warning("historique du film illisible (%s)", maison.message_erreur(exc))
+        return []
+    return [{"id": r["id"], "le": r["le"], "phrase": r["phrase"], "origine": r["origine"],
+             "annulable": bool(r["annulable"]) and not r["annulee"], "annulee": bool(r["annulee"]), "detail": r["detail"]}
+            for r in lignes]
+
+
+def _dossier_relatif(cfg: Config, chemin: str) -> str:
+    dossier = Path(chemin).parent
+    try:
+        if cfg.films_root:
+            return dossier.relative_to(cfg.films_root).as_posix()
+    except ValueError:
+        pass
+    return dossier.name
+
+
+DELAI_LIEN_S = 3.0          # attente maximale d'un lien (Radarr ou Plex) dans la fiche
+
+
+@app.get("/api/films/{film_id}")
+async def fiche_du_film(film_id: int):
+    """La fiche d'un film (0.7.0) : tout ce que l'écran montre en ouvrant un film. Les liens vers Radarr et Plex sont
+    `null` quand le service n'est pas relié, ne répond pas ou ne connaît pas le film : jamais d'erreur de page."""
+    base: Base = ETAT["base"]
+    ligne = base.film(film_id)
+    if ligne is None:
+        raise HTTPException(404, "Film inconnu.")
+    cfg: Config = ETAT["cfg"]
+    d = _film(ligne, base.file_positions())
+    titre = fiche.titre_affiche(ligne["titre"])
+    annuaire: liens.Annuaire = ETAT["annuaire"]
+
+    async def avec_delai(fonction, *args):
+        """Au plus DELAI_LIEN_S par lien : passé ce délai le lien est `null` ; le calcul continue dans son fil et remplit la
+        mémoire de l'annuaire, la fiche rouverte aura son lien."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fonction, *args), DELAI_LIEN_S)
+        except Exception:                                    # noqa: BLE001 — un lien manquant n'est jamais une erreur de page
+            return None
+
+    async def lien_radarr():
+        return await avec_delai(annuaire.lien_radarr, ETAT["radarr"], cfg.radarr_racine, cfg.films_root, ligne["chemin"])
+
+    async def lien_plex():
+        return await avec_delai(annuaire.lien_plex, ETAT["plex"], ligne["chemin"], titre["titre"])
+
+    radarr_url, plex_url = await asyncio.gather(lien_radarr(), lien_plex())
+    try:
+        raisons_brutes = json.loads(ligne["raisons"] or "[]")
+    except ValueError:
+        raisons_brutes = []
+    return {
+        "id": ligne["id"], "titre": titre["titre"], "annee": titre["annee"], "imdb": titre["imdb"],
+        "titre_affiche": d["titre_affiche"], "fichier": ligne["fichier"], "dossier": _dossier_relatif(cfg, ligne["chemin"]),
+        "taille": ligne["taille"], "etat": ligne["etat"], "libelle": d["etat_libelle"], "raisons": d["raisons"],
+        "echec": d["echec"],
+        "consigne": fiche.consigne_a_verifier({**dict(ligne), "raisons": raisons_brutes}) if ligne["etat"] == "a_verifier" else None,
+        "profil": d["profil"], "compat": ligne["compat"], "largeur": ligne["largeur"], "hauteur": ligne["hauteur"],
+        "codec": ligne["codec"], "images": ligne["images"], "duree_s": ligne["duree_s"], "analyse_le": ligne["analyse_le"],
+        "zones_l5": fiche.zones_l5_resume(ligne["plages_l5"]),
+        "verdict": ligne["verdict"], "verdict_le": ligne["verdict_le"], "ignore": bool(ligne["ignore"]),
+        "vu_projecteur": ligne["vu_projecteur"], "signature": d["signature"],
+        "en_file": d["file_position"] is not None, "file_position": d["file_position"],
+        "liens": {"radarr": radarr_url, "plex": plex_url},
+        "historique": _historique_du_film(ligne["id"]),
+        "gestes": fiche.gestes_du_film(ligne["etat"], raisons_brutes, ligne["verdict"], bool(ligne["ignore"])),
+    }
 
 
 @app.get("/api/resume")
@@ -381,6 +769,11 @@ def resume():
         "lecture_seule": ETAT["cfg"].lecture_seule,
         "origine_lecture_seule": ETAT["cfg"].origine_lecture_seule,
         "compteurs": c,
+        # 0.7.0 : ce qui attend une décision, SANS les films ignorés (c'est le calcul de l'écran « À traiter » et du
+        # contrat 4) ; `compteurs` reste le stock entier (la ligne discrète de la Salle)
+        "a_traiter": {**base.compteurs_a_traiter(), "ignores": base.nombre_ignores(),
+                      "originaux_a_remettre": len(_originaux_a_remettre())},
+        "donnees_ecriture": bool(ETAT.get("donnees_ecriture", True)),
         "total": sum(c.values()),
         "en_cours": {"titre": cours["titre"], "depuis": moteur.en_cours_depuis} if cours else None,
         # Estimation : films à corriger, place qu'ils pèsent, durée à 45 min pour 13 Go
@@ -388,6 +781,7 @@ def resume():
                        "minutes": round(go * MINUTES_POUR_13_GO / 13)},
         "outils": ETAT["versions"],
         "corrections": {"vus_projecteur": base.nombre_vus_projecteur(), "objectif_vus": 10,
+                        "vus_phrase": fiche.phrase_vus(base.nombre_vus_projecteur(), 10),
                         "bloquees": atelier.bloque(), "en_cours": en_cours,
                         "refus": atelier.refus_generaux() if not en_cours else [], "file": file},
         "dossier_lisible": _racine_lisible(ETAT["cfg"]),
@@ -400,7 +794,10 @@ def resume():
 async def relancer_parcours():
     """« Relancer le parcours » : protégé par la session (garde). Remet aussi en file les échecs d'analyse."""
     try:
-        return {"ok": True, **await ETAT["moteur"].parcours(relancer_echecs=True)}
+        compte = await ETAT["moteur"].parcours(relancer_echecs=True)
+        _noter("parcours", f"Parcours relancé : {compte['nouveaux']} film(s) nouveau(x), {compte['modifies']} changé(s), "
+                           f"{compte['retires']} retiré(s), {compte['relances']} échec(s) d'analyse relancé(s).", "ecran")
+        return {"ok": True, **compte}
     except ParcoursEnCours as exc:
         raise HTTPException(409, str(exc)) from exc
     except ErreurParcours as exc:
@@ -414,6 +811,12 @@ def _meme_origine(request: Request) -> None:
     refusés s'ils montrent un autre site."""
     if not (request.headers.get("content-type") or "").startswith("application/json"):
         raise HTTPException(415, "JSON attendu.")
+    _origine_permise(request)
+
+
+def _origine_permise(request: Request) -> None:
+    """Origin / Sec-Fetch-Site ne doivent pas montrer un autre site (sans exiger de JSON : le middleware l'applique à toute
+    écriture sous /api/)."""
     # Sec-Fetch-Site est posé par le navigateur lui-même : fiable même derrière Tailscale Serve ou un relais qui
     # réécrit Host. Sans lui (vieux navigateur, programme), on compare Origin et Host.
     site = request.headers.get("sec-fetch-site")
@@ -471,6 +874,7 @@ async def lancer_correction(film_id: int, request: Request):
     position = atelier.ajouter(film, "main")
     if position is None:
         raise HTTPException(409, "Ce film est déjà dans la file.")
+    _noter("file", f"« {fiche.libelle_titre(film['titre'])} » ajouté à la file de corrections.", "ecran", film["id"])
     return {"ok": True, "en_file": occupe, "position": position, "minutes": _minutes(film["taille"]),
             "message": f"En file, position {position}." if occupe else "Correction lancée."}
 
@@ -500,6 +904,8 @@ async def tout_ajouter(request: Request):
         if ETAT["base"].file_ajouter(film, "main") is not None:
             ajoutes += 1
     atelier.signaler()
+    if ajoutes:
+        _noter("file", f"Tout ajouté à la file de corrections : {ajoutes} film(s).", "ecran")
     return {"ok": True, "ajoutes": ajoutes, "file": ETAT["base"].file_taille()}
 
 
@@ -507,8 +913,11 @@ async def tout_ajouter(request: Request):
 async def retirer_de_la_file(film_id: int, request: Request):
     """Retire un film de la file (jamais celui en cours de correction : il n'y est plus)."""
     await _corps_json(request)
+    film = ETAT["base"].film(film_id)
     if not ETAT["atelier"].retirer(film_id):
         raise HTTPException(404, "Ce film n'est pas dans la file.")
+    if film is not None:
+        _noter("file", f"« {fiche.libelle_titre(film['titre'])} » retiré de la file de corrections.", "ecran", film["id"])
     return {"ok": True, "file": ETAT["base"].file_taille()}
 
 
@@ -517,6 +926,8 @@ def vu_au_projecteur(film_id: int, request: Request):
     _meme_origine(request)
     if not ETAT["base"].marquer_vu(film_id):
         raise HTTPException(409, "Seul un film corrigé peut être noté « vu au projecteur ».")
+    film = ETAT["base"].film(film_id)
+    _noter("vu", f"« {fiche.libelle_titre(film['titre'])} » noté « vu au projecteur ».", "ecran", film_id)
     return {"ok": True, "vus": ETAT["base"].nombre_vus_projecteur()}
 
 
@@ -531,7 +942,138 @@ def journal_corrections():
 def rearmer_corrections(request: Request):
     _meme_origine(request)
     ETAT["atelier"].rearmer()
+    _noter("rearmement", "Corrections réarmées.", "ecran")
     return {"ok": True}
+
+
+# ================================================================ gestes sur un film (0.7.0)
+
+def _film_ou_404(film_id: int):
+    film = ETAT["base"].film(film_id)
+    if film is None:
+        raise HTTPException(404, "Film inconnu.")
+    return film
+
+
+def _signature(film) -> str:
+    return f"{film['taille']}-{film['mtime_ns']}"
+
+
+@app.post("/api/films/{film_id}/verdict")
+async def donner_verdict(film_id: int, request: Request):
+    """Verdict au projecteur sur un film « à vérifier » : {"verdict": "bon" | "bande"}. « bon » : le film passe « DV correct »
+    et sort d'À traiter ; « bande » : il reste « à vérifier », signalé. Permis en lecture seule (rien n'est écrit hors de la
+    base de l'appli). Annulable depuis le Journal, seulement si le film n'a pas changé depuis."""
+    corps = await _corps_json(request)
+    verdict = corps.get("verdict")
+    if verdict not in ("bon", "bande"):
+        raise HTTPException(400, "Verdict attendu : « bon » ou « bande ».")
+    base: Base = ETAT["base"]
+    film = _film_ou_404(film_id)
+    signature_vue = corps.get("signature")          # facultative : celle que l'écran a affichée
+    if signature_vue is not None and str(signature_vue) != _signature(film):
+        raise HTTPException(409, "Le film a changé depuis l'affichage : recharge la page.")
+    if film["etat"] != "a_verifier":
+        raise HTTPException(409, "Seul un film « à vérifier » reçoit un verdict.")
+    if film["verdict"] == verdict:
+        return {"ok": True, "deja": True, "etat": film["etat"], "verdict": verdict}
+    maintenant = datetime.now().astimezone()
+    raisons_avant = json.loads(film["raisons"] or "[]")
+    if verdict == "bon":
+        # « bon » : le film sort d'À traiter pour de bon, un éventuel « ignoré » tombe (l'ancienne valeur est dans `avant`)
+        nouveau = {"etat": "correct", "raisons": [fiche.phrase_verdict_bon(maintenant.date().isoformat())],
+                   "verdict": "bon", "verdict_le": maintenant.isoformat(timespec="seconds"), "ignore": False}
+        phrase = f"Verdict sur « {fiche.libelle_titre(film['titre'])} » : bon, aucune bande vue au projecteur."
+    else:
+        nouveau = {"etat": "a_verifier",
+                   "raisons": [*fiche.sans_verdict(raisons_avant), fiche.phrase_bande(film["profil"], film["compat"])],
+                   "verdict": "bande", "verdict_le": maintenant.isoformat(timespec="seconds")}
+        phrase = f"Verdict sur « {fiche.libelle_titre(film['titre'])} » : bande visible au projecteur."
+    attendu = {"etat": "a_verifier", "verdict": film["verdict"], "ignore": bool(film["ignore"]), "signature": _signature(film)}
+    if not base.changer_si(film["id"], attendu, nouveau):
+        raise HTTPException(409, "Le film a changé depuis l'affichage : recharge la page.")
+    signature = _signature(film)
+    _noter("verdict", phrase, "ecran", film["id"],
+           avant={"etat": "a_verifier", "raisons": raisons_avant, "verdict": film["verdict"], "verdict_le": film["verdict_le"],
+                  "ignore": bool(film["ignore"])},
+           apres={"etat": nouveau["etat"], "verdict": verdict, "ignore": nouveau.get("ignore", bool(film["ignore"])),
+                  "signature": signature}, annulable=True)
+    return {"ok": True, "etat": nouveau["etat"], "verdict": verdict, "raisons": nouveau["raisons"]}
+
+
+@app.post("/api/films/{film_id}/relancer")
+async def relancer_analyse(film_id: int, request: Request):
+    """Relance l'analyse d'un échec d'analyse : {"plus_de_temps": false | true}. Avec plus de temps, le délai de dovi_tool
+    est multiplié par 3 (18 h au plus) pour cette analyse, puis remis à 1. 409 si le film n'est pas en échec d'analyse."""
+    corps = await _corps_json(request)
+    plus = corps.get("plus_de_temps", False)
+    if not isinstance(plus, bool):
+        raise HTTPException(400, "« plus_de_temps » vaut vrai ou faux.")
+    film = _film_ou_404(film_id)
+    if film["etat"] != "echec":
+        raise HTTPException(409, "Seul un échec d'analyse peut être relancé.")
+    if not ETAT["base"].relancer_analyse(film["id"], plus):
+        raise HTTPException(409, "Le film a changé depuis l'affichage : recharge la page.")
+    ETAT["moteur"].reveiller()
+    _noter("relance", f"Analyse de « {fiche.libelle_titre(film['titre'])} » relancée"
+                      f"{' avec plus de temps' if plus else ''}.", "ecran", film["id"])
+    return {"ok": True, "etat": "en_attente", "plus_de_temps": plus}
+
+
+@app.post("/api/films/{film_id}/ignorer")
+async def ignorer_film(film_id: int, request: Request):
+    """{"ignore": true | false} : un film ignoré ne compte plus dans les nombres d'À traiter (il reste dans la liste de la
+    Salle, avec « Ignoré »). Pour un échec d'analyse ou un film « à vérifier ». Annulable depuis le Journal."""
+    corps = await _corps_json(request)
+    voulu = corps.get("ignore")
+    if not isinstance(voulu, bool):
+        raise HTTPException(400, "« ignore » vaut vrai ou faux.")
+    film = _film_ou_404(film_id)
+    if film["etat"] not in fiche.ETATS_IGNORABLES:
+        raise HTTPException(409, "On n'ignore qu'un échec d'analyse ou un film « à vérifier ».")
+    if bool(film["ignore"]) == voulu:
+        return {"ok": True, "deja": True, "ignore": voulu}
+    if not ETAT["base"].changer_si(film["id"], {"etat": film["etat"], "ignore": not voulu, "signature": _signature(film)},
+                                   {"ignore": voulu}):
+        raise HTTPException(409, "Le film a changé depuis l'affichage : recharge la page.")
+    nom = fiche.libelle_titre(film["titre"])
+    _noter("ignorer", f"« {nom} » ignoré : il ne compte plus dans À traiter." if voulu else f"« {nom} » n'est plus ignoré.",
+           "ecran", film["id"], avant={"ignore": not voulu}, apres={"etat": film["etat"], "ignore": voulu,
+                                                                   "signature": _signature(film)}, annulable=True)
+    return {"ok": True, "ignore": voulu}
+
+
+MESSAGE_RETELECHARGER = ("Recherche lancée dans Radarr. Radarr ne prend un autre fichier que s'il est meilleur que celui-ci ; "
+                         "sinon, supprime ce fichier dans Radarr. L'analyse repart au prochain parcours du dossier (une fois "
+                         "par jour) ou avec « Relancer le parcours ».")
+
+
+@app.post("/api/films/{film_id}/retelecharger")
+async def retelecharger(film_id: int, request: Request):
+    """« Retélécharger (Radarr) » : lance dans Radarr une recherche de REMPLACEMENT (commande MoviesSearch). Rien n'est
+    supprimé ; le film reste en échec, et l'analyse repart au prochain parcours du dossier (ou « Relancer le parcours »).
+    Radarr ne prend un autre fichier que s'il est meilleur. 409 si le film n'est pas en échec d'analyse, en lecture seule
+    (refusée deux fois : ici, puis par le client Radarr juste avant l'écriture) ou si Radarr n'est pas relié ; 404 si Radarr ne connaît pas ce film ; 503 s'il ne répond pas."""
+    await _corps_json(request)
+    film = _film_ou_404(film_id)
+    exiger_ecriture("Radarr")
+    if film["etat"] != "echec":
+        raise HTTPException(409, "« Retélécharger » ne se propose que pour un échec d'analyse.")
+    radarr: Radarr = ETAT["radarr"]
+    if not radarr.regle:
+        raise HTTPException(409, "Radarr n'est pas relié : la recherche de remplacement est impossible.")
+    cfg: Config = ETAT["cfg"]
+    try:
+        trouve = await asyncio.to_thread(ETAT["annuaire"].film_radarr, radarr, cfg.radarr_racine, cfg.films_root,
+                                         film["chemin"], True)
+        if trouve is None:
+            raise HTTPException(404, "Radarr ne connaît pas ce film : aucune recherche n'a été lancée.")
+        await asyncio.to_thread(radarr.rechercher, int(trouve["id"]))
+    except ErreurRadarr as exc:
+        raise HTTPException(503, f"Radarr n'a pas pu lancer la recherche : {maison.masquer_secrets(str(exc))}") from exc
+    _noter("recherche", f"Recherche de remplacement lancée dans Radarr pour « {fiche.libelle_titre(film['titre'])} ».",
+           "ecran", film["id"], service="radarr")
+    return {"ok": True, "message": MESSAGE_RETELECHARGER}
 
 
 # ================================================================ langue (0.3.0)
@@ -614,8 +1156,8 @@ def langue_stock(etat: str = "vfq"):
             raisons = json.loads(r["raisons"] or "[]")
         except ValueError:
             raisons = []
-        films.append({"id": r["id"], "titre": r["titre"], "fichier": r["fichier"], "etat": r["etat"],
-                      "raisons": raisons, "lu_le": r["lu_le"]})
+        films.append({"id": r["id"], "titre": r["titre"], "titre_affiche": fiche.libelle_titre(r["titre"]),
+                      "etat": r["etat"], "raisons": raisons, "lu_le": r["lu_le"]})
     return {"films": films}
 
 
@@ -634,6 +1176,8 @@ async def exclure_equipe(request: Request):
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:                          # noqa: BLE001 — Radarr injoignable…
         raise HTTPException(503, maison.message_erreur(exc)) from exc
+    _noter("langue", f"Équipe « {str(corps.get('equipe', '')).strip()} » exclue du format « MULTi présumé VFF » de Radarr.",
+           "ecran", service="radarr")
     return {"ok": True, "exclues": equipes}
 
 
@@ -642,17 +1186,24 @@ async def exclure_equipe(request: Request):
 
 @app.get("/api/reglages")
 def lire_reglages():
-    return {"reglages": ETAT["reglages"].tout()}
+    # 0.7.0 : un réglage secret n'y serait que {"regle", "fin"} (il n'y en a pas, voir REGLAGES_SECRETS) ; `noms` : la table
+    # des libellés, la même que celle du Journal
+    return {"reglages": ETAT["reglages"].vue(), "noms": REGLAGES_LIBELLES}
 
 
 @app.put("/api/reglages")
 def changer_reglages(corps=Body(...)):
     if not isinstance(corps, dict):
         raise HTTPException(400, "Réglages attendus sous la forme {clé: valeur}.")
+    reglages = ETAT["reglages"]
     try:
-        return {"reglages": ETAT["reglages"].changer(corps)}
+        avant, apres = reglages.changer_avec_avant(corps)
+    except maison.ValeurRefusee as exc:
+        return JSONResponse({"detail": f"Valeur refusée : {exc}.", "champ": exc.champ}, status_code=400)
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, f"Valeur refusée : {exc}.") from exc
+    _noter_reglages(avant, apres)
+    return {"reglages": reglages.vue()}
 
 
 # ================================================================ sauvegarde (contrat de sauvegarde 1)
@@ -665,13 +1216,18 @@ def externe_sauvegarde(request: Request):
         raise HTTPException(404, "Not Found")                 # MAISON_JETON vide : porte fermée
     if not maison.jeton_valide(maison.jeton_propose(request.headers), acceptes):
         raise HTTPException(401, "Jeton commun manquant ou invalide.")
-    return maison.sauvegarde(APPLI, __version__, ETAT["reglages"].tout(), exclus=EXCLUS_SAUVEGARDE)
+    return maison.sauvegarde(APPLI, __version__, ETAT["reglages"].publics(), exclus=EXCLUS_SAUVEGARDE)
 
 
 def _demander_anneau(le: str = "") -> dict:
     """Demande à l'Anneau ; ses pannes deviennent des messages clairs (404 rien à restaurer, 503 injoignable)."""
-    if le and not JOUR.match(le):
-        raise HTTPException(400, "Date attendue sous la forme AAAA-MM-JJ.")
+    if le:
+        try:
+            if not JOUR.match(le):
+                raise ValueError(le)
+            date.fromisoformat(le)                                # « 2026-13-45 » a la bonne forme mais n'est pas une date
+        except ValueError as exc:
+            raise HTTPException(400, "Date attendue sous la forme AAAA-MM-JJ.") from exc
     try:
         reponse = maison.lire_sauvegarde(APPLI, le, lire=ETAT.get("lire_anneau"))
     except Exception as exc:                                  # noqa: BLE001 — urllib, réseau, JSON…
@@ -694,7 +1250,7 @@ def restaurer_voir(le: str = ""):
         return {"dates": [d for d in dates if isinstance(d, str)]}
     sauve = _demander_anneau(le)
     return {"le": le, "version": sauve.get("version", ""),
-            "differences": maison.differences(ETAT["reglages"].tout(), sauve["reglages"], EXCLUS_SAUVEGARDE)}
+            "differences": maison.differences(ETAT["reglages"].publics(), sauve["reglages"], EXCLUS_SAUVEGARDE)}
 
 
 @app.post("/api/restaurer")
@@ -704,15 +1260,26 @@ def restaurer(corps: dict = Body(...)):
         raise HTTPException(400, "Choisis la date de la sauvegarde à restaurer.")
     sauve = _demander_anneau(le)
     reglages = ETAT["reglages"]
+    avant: dict = {}                           # valeurs d'avant, prises sous le verrou à chaque changement
     appliques, ignores = [], []
-    for d in maison.differences(reglages.tout(), sauve["reglages"], EXCLUS_SAUVEGARDE):
+    for d in maison.differences(reglages.publics(), sauve["reglages"], EXCLUS_SAUVEGARDE):
         try:
-            reglages.changer({d["cle"]: d["sauve"]})
+            d_avant, _ = reglages.changer_avec_avant({d["cle"]: d["sauve"]})
+            avant.setdefault(d["cle"], d_avant[d["cle"]])
             appliques.append(d["cle"])
         except (TypeError, ValueError):
             ignores.append(d["cle"])          # valeur d'une ancienne version qui n'a plus le bon type
     journal.warning("réglages restaurés depuis la sauvegarde du %s : %s", le, ", ".join(appliques) or "aucun")
-    return {"le": le, "appliques": appliques, "ignores": ignores, "reglages": reglages.tout()}
+    if appliques:
+        apres_tout = reglages.tout()
+        _noter_reglages(avant, {k: apres_tout[k] for k in appliques},
+                        f"Réglages restaurés depuis la sauvegarde du {historique.date_courte(le)}")
+    return {"le": le, "appliques": appliques, "ignores": ignores, "reglages": reglages.vue()}
+
+
+# ================================================================ journal commun (0.7.0)
+# AVANT la route qui sert l'interface (adresse fourre-tout), APRÈS la garde et la lecture seule.
+historique.monter(app, lambda r: "sessions" in ETAT and ETAT["sessions"].connecte(r.cookies), exiger_ecriture)
 
 
 # ================================================================ interface

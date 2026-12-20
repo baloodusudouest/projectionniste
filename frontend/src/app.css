@@ -3,8 +3,8 @@
 @import "shadcn-svelte/tailwind.css";
 
 /* ─────────────────────────────────────────────────────────────────────────────
-   Thème de Projectionniste (socle 0.12.4) : minimalisme chaleureux, toujours sombre.
-   Couleur de l'appli : rouge velours de rideau de cinéma (pas d'or : l'or est à l'Anneau).
+   Thème du socle : minimalisme chaleureux (neutres teintés, ceux de carnet), toujours sombre.
+   UNE SEULE LIGNE À CHANGER PAR APPLI : la couleur --app (et --app-contraste, le texte posé dessus).
    Couleurs déjà prises : docs/format.md, § 1.
    ───────────────────────────────────────────────────────────────────────────── */
 
@@ -17,8 +17,16 @@
 
 :root {
   color-scheme: dark;
-  --app: oklch(0.46 0.17 17);             /* rouge velours (#a11734) : fond des boutons et des tuiles d'attention */
-  --app-contraste: oklch(0.96 0.02 80);   /* crème posé sur le rouge (contraste 6,6 : 1) */
+  /* Couleur de l'appli et ses deux dérivées (socle 0.17.0, contrastes WCAG mesurés sur la carte #1f1c19) :
+     --app           la couleur elle-même : fonds pleins, pourtour des boutons (≥ 3:1 sur la carte).
+     --app-texte     la variante pour du TEXTE, un compteur ou l'anneau de focus : ≥ 4,5:1 sur la carte (≥ 3:1 pour l'anneau).
+     --app-contraste le texte posé SUR --app : ≥ 4,5:1 sur --app.
+     Méthode pour une autre appli : garder la teinte (h) et la saturation (C) de --app ; pour --app-texte, monter L par pas
+     de 0.02 jusqu'à ≥ 4,5:1 sur #1f1c19 (une couleur déjà claire reste telle quelle) ; pour --app-contraste, prendre
+     L = 0.2 si --app est clair (L ≥ 0.6), L = 0.97 sinon, puis vérifier ≥ 4,5:1. Ici (violet #705dc8, teinte 288) : --app 3,3:1, --app-texte 4,6:1, --app-contraste 4,7:1. */
+  --app: #705dc8;                         /* violet cinéma (20/12/2026 : le rouge velours #a11734 est retiré, le rouge est réservé) */
+  --app-texte: oklch(0.63 0.16 288);      /* le même violet éclairci pour le texte et le focus (4,6:1 sur la carte) */
+  --app-contraste: oklch(0.97 0.03 288);  /* texte posé sur le violet (4,7:1) */
 
   --radius: 0.75rem;
   --background: #151311;
@@ -38,12 +46,33 @@
   --destructive: oklch(0.72 0.18 22);
   --border: oklch(1 0 0 / 0.1);
   --input: oklch(1 0 0 / 0.16);
-  --ring: oklch(0.66 0.17 17);              /* anneau de focus : le rouge velours éclairci, lisible sur le fond sombre */
-  --valide: oklch(0.78 0.14 155);
-  --attention: oklch(0.82 0.13 85);           /* « à vérifier » : ambre, jamais la couleur de l'appli */
-  --rouge-texte: oklch(0.72 0.16 17);         /* le rouge de l'appli en texte sur fond sombre (le fond --app y serait trop sombre) */
+  --ring: var(--app-texte);
+  --valide: oklch(0.78 0.14 155);              /* famille Valider : vert (format.md § 12) */
+  --valide-foreground: oklch(0.2 0.04 155);
+  --relancer: oklch(0.8 0.15 65);              /* famille Relancer : orange (réservé : alertes et relances) */
+  --relancer-foreground: oklch(0.2 0.04 65);
+  --attention: oklch(0.82 0.13 85);            /* « à vérifier » : ambre (attention), jamais la couleur de l'appli */
+  --chart-1: var(--app);
 }
 
+
+/* Échelle commune (socle 0.13.0, audit du 12/12/2026) : on ne choisit plus une taille de texte au jugé.
+   Huit tailles nommées, utilisables en classe (text-petit, text-secondaire…) ou en CSS (var(--text-petit)).
+   Un écran en montre trois ou quatre au plus. Les champs gardent 16 px sur téléphone (Safari ne zoome pas).
+   Espaces : multiples de 4 px seulement — en classe (p-3, gap-4…) ou en CSS calc(var(--spacing) * n). */
+@theme {
+  /* Bascule rail / barre du bas : 900 px (format.md § 1) */
+  --breakpoint-md: 56.25rem;
+
+  --text-mini: 0.625rem;        /* 10 px : compteur dans une pastille */
+  --text-petit: 0.75rem;        /* 12 px : étiquettes, mentions */
+  --text-secondaire: 0.875rem;  /* 14 px : précisions, texte secondaire */
+  --text-courant: 0.9375rem;    /* 15 px : le texte du corps */
+  --text-intertitre: 1.125rem;  /* 18 px : titre de bloc */
+  --text-grand: 1.5rem;         /* 24 px : chiffre de tuile */
+  --text-titre: 2rem;           /* 32 px : titre d'écran (.titre) */
+  --text-affiche: 2.5rem;       /* 40 px : un seul grand nombre par écran */
+}
 
 @theme inline {
   --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -71,9 +100,13 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-app-texte: var(--app-texte);
   --color-valide: var(--valide);
+  --color-valide-foreground: var(--valide-foreground);
+  --color-relancer: var(--relancer);
+  --color-relancer-foreground: var(--relancer-foreground);
   --color-attention: var(--attention);
-  --color-rouge-texte: var(--rouge-texte);
+  --color-chart-1: var(--chart-1);
 }
 
 @layer base {
@@ -83,7 +116,7 @@
     background: var(--background);
     color: var(--foreground);
     font-family: var(--font-sans);
-    font-size: 15px;
+    font-size: var(--text-courant);
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     font-feature-settings: "cv11", "ss01";
@@ -104,7 +137,15 @@
 
 @layer components {
   /* Titre d'écran : grand, fin, serré. C'est la signature typographique du socle. */
-  .titre { font-size: 2rem; line-height: 1.1; font-weight: 300; letter-spacing: -0.035em; }
-  .etiquette { font-size: 0.72rem; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-foreground); }
+  .titre { font-size: var(--text-titre); line-height: 1.1; font-weight: 300; letter-spacing: -0.035em; }
+  .etiquette { font-size: var(--text-petit); letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-foreground); }
   .chiffre { font-weight: 300; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+  /* Attente (socle 0.13.0) : bloc gris qui respire pendant la lecture ; immobile si l'appareil réduit les animations */
+  .attente { display: block; background: var(--muted); animation: attente 1.4s ease-in-out infinite; }
 }
+
+@keyframes attente { 50% { opacity: 0.45; } }
+
+/* Hauteur de bouton commune (0.17.0, format.md § 12) : 44 px sur écran tactile et iPhone, 40 px sur PC à la souris */
+:root { --hauteur-bouton: 2.75rem; }
+@media (min-width: 56.25rem) and (hover: hover) { :root { --hauteur-bouton: 2.5rem; } }

@@ -16,7 +16,8 @@ from pathlib import Path
 from . import maison
 from .base import Base, maintenant
 from .config import Config
-from .outils import ErreurOutil, FichierIllisible, PasDeRpu, extraire_l5, mesurer_bandes, sonder_video
+from .outils import (ErreurOutil, FichierIllisible, PasDeRpu, delai_selon_taille, extraire_l5, mesurer_bandes,
+                     sonder_video)
 from .parcours import ErreurParcours, parcourir
 from .regles import decider, decider_avec_mesure, lire_presets
 
@@ -35,10 +36,11 @@ def purger_travail(data: Path) -> None:
         shutil.rmtree(racine, ignore_errors=True)
 
 
-def analyser(film: Path, data: Path) -> dict:
+def analyser(film: Path, data: Path, delai_x: int = 1) -> dict:
     """Analyse un film, du plus léger au plus lourd. Rend le résultat à enregistrer :
     {etat, raisons, largeur, hauteur, codec, profil, compat, images, plages_l5, duree_s}.
-    Un outil qui échoue donne « echec » avec un message masqué (maison.message_erreur), jamais une exception."""
+    Un outil qui échoue donne « echec » avec un message masqué (maison.message_erreur), jamais une exception.
+    0.7.0 : `delai_x` (1 ou 3, geste « Relancer avec plus de temps ») multiplie le délai de la lecture complète (dovi_tool)."""
     debut = time.monotonic()
     res: dict = {"etat": "echec", "raisons": [], "largeur": None, "hauteur": None, "codec": None, "profil": None,
                  "compat": None, "images": None, "plages_l5": None}
@@ -56,7 +58,7 @@ def analyser(film: Path, data: Path) -> dict:
             else:
                 travail = _dossier_travail(data)
                 try:
-                    extraire_l5(film, travail)
+                    extraire_l5(film, travail, delai=_delai_lecture(film, delai_x))
                 except PasDeRpu:
                     res.update(etat="sans_dv", raisons=["HEVC lu par mkvmerge (ffprobe a échoué) : aucune RPU Dolby Vision."])
                 else:
@@ -81,7 +83,7 @@ def analyser(film: Path, data: Path) -> dict:
                 # 3. profil 8.1 : lecture complète de la RPU, dans le dossier de travail
                 travail = _dossier_travail(data)
                 try:
-                    export, images = extraire_l5(film, travail)
+                    export, images = extraire_l5(film, travail, delai=_delai_lecture(film, delai_x))
                 except PasDeRpu:
                     res.update(etat="sans_dv", raisons=["Le fichier annonce du Dolby Vision mais ne contient aucune métadonnée "
                                                         "Dolby Vision (RPU) : traité comme sans DV."])
@@ -106,6 +108,13 @@ def analyser(film: Path, data: Path) -> dict:
             shutil.rmtree(travail, ignore_errors=True)
     res["duree_s"] = round(time.monotonic() - debut, 2)
     return res
+
+
+def _delai_lecture(film: Path, delai_x: int) -> float | None:
+    """None (le délai de la taille, calculé par extraire_l5) sauf pour « plus de temps » : délai × 3, 18 h au plus."""
+    if delai_x <= 1:
+        return None
+    return delai_selon_taille(film.stat().st_size, delai_x)
 
 
 def _dossier_travail(data: Path) -> Path:
@@ -180,7 +189,7 @@ class Moteur:
                 return False
             self.en_cours_depuis = maintenant()
             try:
-                resultat = analyser(Path(ligne["chemin"]), self.cfg.data)
+                resultat = analyser(Path(ligne["chemin"]), self.cfg.data, int(ligne["delai_x"] or 1))
                 garde = self.base.enregistrer_resultat(ligne["id"], ligne["taille"], ligne["mtime_ns"], resultat)
             finally:
                 self.en_cours_depuis = None
