@@ -932,6 +932,8 @@ def test_salle_ignores_cliquables_filtrent_la_liste(navigateur, adresse, taille)
     page.on("request", lambda r: demandes.append(r.url) if "/api/films?" in r.url else None)
     bouton.click()
     ligne(page, "Film ignoré (2030)").wait_for()
+    # la liste filtrée remplace la liste complète un instant après le clic : attendre qu'il ne reste qu'une ligne
+    page.wait_for_function("() => { const l = document.querySelector('[aria-label=\"Films\"]'); return l && l.querySelectorAll('li').length === 1 }")
     assert page.get_by_role("list", name="Films").locator("li").count() == 1
     assert bouton.get_attribute("aria-pressed") == "true"
     assert any("ignores=oui" in u for u in demandes)
