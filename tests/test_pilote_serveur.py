@@ -617,7 +617,7 @@ def test_la_boucle_d_une_heure_relance_l_essai(lancer, monkeypatch):
 def test_sante_changelog_et_fichiers_communs(lancer):
     c, _ = lancer()
     s = c.get("/health").json()
-    assert s["version"] == __version__ == "0.7.0" and s["version_socle"] == "0.17.1"
+    assert s["version"] == __version__ and s["version_socle"] == "0.17.1"
     assert s["fichiers_communs"]["maison"] == {"version_socle": "0.17.1", "retouche": False}
     assert s["fichiers_communs"]["journal"] == {"version_socle": "0.17.1", "retouche": False}
     log = c.get("/api/changelog").json()
@@ -866,6 +866,10 @@ def test_ecriture_venue_d_un_autre_site_refusee_partout(lancer):
     assert c.get(f"/api/films/{ident}").json()["etat"] == "correct"                       # rien n'a été annulé
     # même site : accepté, sans JSON exigé pour l'annulation
     assert c.post(f"/api/journal/{ligne['id']}/annuler", headers={"Sec-Fetch-Site": "same-origin"}).status_code == 200
+    # 0.7.1 : « Vérifier » d'une fiche Connexion (route du socle) aussi ; l'Anneau (sans en-tête de navigateur) passe
+    r = c.post("/api/maison/services/plex/verifier", headers=autre)
+    assert r.status_code == 403 and "autre site" in r.json()["detail"]
+    assert c.post("/api/maison/services/plex/verifier").status_code != 403
     # la connexion est exclue (page de connexion hors session)
     assert c.post("/api/connexion", json={"mot_de_passe": "mauvais-mot-de-passe"}, headers=autre).status_code == 401
 

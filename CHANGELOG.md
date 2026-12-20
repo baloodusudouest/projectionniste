@@ -1,5 +1,8 @@
 # Journal des versions
 
+## 0.7.1 — 20 décembre 2026 (« Vérifier » d'une fiche Connexion : même origine exigée)
+- Relecture d'Ultron sur Gazette 0.37.0 : `POST /api/maison/services/{id}/verifier` passait par la route du socle, montée avant la garde, et acceptait une demande venue d'un autre site. Le contrôle de même origine est refait par un middleware plus extérieur (`_meme_origine_des_fiches`) ; l'Anneau, qui appelle depuis son serveur sans en-tête de navigateur, passe toujours. Test ajouté. **Jamais essayé sur la vraie installation.**
+
 ## 0.7.0 — 20 décembre 2026 (pilote de la charte commune 0.17.0 : écran à la charte, fiche du film, verdict, gestes sur un échec, Journal commun)
 Pilote de la charte commune 0.17.0 (revue des écrans du 20/12/2026, décisions de Julien du même jour), à tenir deux semaines en service avant les autres applis.
 

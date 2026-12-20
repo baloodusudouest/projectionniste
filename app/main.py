@@ -532,6 +532,19 @@ def _tuiles_a_traiter() -> list[dict]:
     return tuiles
 
 
+@app.middleware("http")
+async def _meme_origine_des_fiches(request: Request, appel):
+    """0.7.1 (relecture d'Ultron sur Gazette 0.37.0) : « Vérifier » d'une fiche (POST /api/maison/services/{id}/verifier)
+    passe par la route du socle, montée avant la garde : le contrôle de même origine est refait ici, plus à l'extérieur.
+    L'Anneau appelle depuis son serveur, sans en-tête de navigateur : rien à refuser."""
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith(maison.CHEMIN_SERVICES + "/"):
+        try:
+            _origine_permise(request)
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    return await appel(request)
+
+
 # Contrat 4 (socle 0.12.0) : « À traiter » lu par l'Anneau, monté après la garde comme les fiches.
 A_TRAITER = maison.monter_a_traiter(app, _tuiles_a_traiter, _session_ok, lien="#/a-traiter")
 
