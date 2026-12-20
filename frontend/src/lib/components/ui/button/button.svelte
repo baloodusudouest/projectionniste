@@ -25,7 +25,7 @@
 				// Famille Supprimer : rouge (tout geste qui efface ; sur écran à la souris, voir BoutonMaintenu)
 				supprimer: "bg-destructive/10 hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/20 text-destructive dark:hover:bg-destructive/30",
 				destructive: "bg-destructive/10 hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/20 text-destructive dark:hover:bg-destructive/30",
-				link: "text-app-texte underline-offset-4 hover:underline",
+				link: "border-transparent text-app-texte underline-offset-4 hover:underline",   // 0.17.3 : un lien n'a pas de pourtour
 			},
 			// Attend une modification : pourtour seul (placé après `variant` pour l'emporter sur le fond plein)
 			attente: {
