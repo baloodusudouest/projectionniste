@@ -258,7 +258,7 @@ def test_ordre_du_menu_rail_et_changelog(navigateur, adresse, taille):
         rail.locator("[data-version]").click()
         dialogue = page.get_by_role("dialog")
         dialogue.get_by_role("heading", name=re.compile("^Nouveautés")).wait_for()
-        assert VERSION in texte(dialogue)
+        dialogue.get_by_text(VERSION).first.wait_for()                         # le changelog se lit après l'ouverture
         page.keyboard.press("Escape")
         dialogue.wait_for(state="detached")
         assert page.evaluate("document.activeElement.hasAttribute('data-version')")        # le focus revient sur la version
