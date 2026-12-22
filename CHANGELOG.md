@@ -1,14 +1,24 @@
 # Journal des versions
 
+## 0.8.0 — 22 décembre 2026 (rattrapage du socle 0.18.1)
+- Socle 0.18.1 recopié (`maison.py`, `journal.py`, les trois fichiers de `lib/services/`, `ui/button`, `BoutonMaintenu`, `Journal`, `Repliable`, `Rail`) ; aucune adaptation propre n'existait dans ces fichiers. 
+- Boutons à bascule à la règle commune ; les nombres du stock (Salle) et les tuiles d'À traiter gardent leur style (`data-selection="propre"`).
+- Journal : annuler un premier verdict efface ce qui a été saisi, « Annuler » devient un appui maintenu.
+- Copie de nuit : l'heure vient du socle (`maison.heure_copie`), 02:35 au lieu de 02:30.
+- Copie de nuit : le Journal (`journal.db`) est copié avec la base.
+- Journal : annuler une ligne qui a changé depuis l'affichage est refusé (409, « Cette ligne a changé, recharge le Journal. »).
+- Connexion : en lecture seule, la fiche d'un service à geste dit « Lecture seule : ce geste est coupé. » au lieu d'un bouton grisé.
+- Jamais essayé sur la vraie installation.
+
 ## 0.7.2 — 20 décembre 2026 (un lien n'a plus de pourtour)
-- Bouton du socle 0.17.3 recopié : `Button variant="link"` n'a plus le pourtour couleur de l'appli, qui entourait le texte au ras et le laissait déborder (vu par Julien dans Douze points le 20/12/2026).
+- Bouton du socle 0.17.3 recopié : `Button variant="link"` n'a plus le pourtour couleur de l'appli, qui entourait le texte au ras et le laissait déborder (vu par le propriétaire dans Douze points le 20/12/2026).
 - Jamais essayé sur la vraie installation.
 
 ## 0.7.1 — 20 décembre 2026 (« Vérifier » d'une fiche Connexion : même origine exigée)
 - Relecture d'Ultron sur Gazette 0.37.0 : `POST /api/maison/services/{id}/verifier` passait par la route du socle, montée avant la garde, et acceptait une demande venue d'un autre site. Le contrôle de même origine est refait par un middleware plus extérieur (`_meme_origine_des_fiches`) ; l'Anneau, qui appelle depuis son serveur sans en-tête de navigateur, passe toujours. Test ajouté. **Jamais essayé sur la vraie installation.**
 
 ## 0.7.0 — 20 décembre 2026 (pilote de la charte commune 0.17.0 : écran à la charte, fiche du film, verdict, gestes sur un échec, Journal commun)
-Pilote de la charte commune 0.17.0 (revue des écrans du 20/12/2026, décisions de Julien du même jour), à tenir deux semaines en service avant les autres applis.
+Pilote de la charte commune 0.17.0 (revue des écrans du 20/12/2026, décisions du propriétaire du même jour), à tenir deux semaines en service avant les autres applis.
 
 ### Interface
 - **Charte** : composants communs du socle 0.17.1 copiés tels quels (`BoutonLong`, `BoutonMaintenu`, `Changelog`, `IconesLigne`, `Interrupteur`, `Journal`, `Rail`, `Repliable`, `Champ`, `Vide`, `Attente`, `ui/button`, `ui/badge`, `ui/card`, `dates.ts`, `markdown.ts`, `config.js`, `utils.ts`, `api.js`, page `Connexion`) ; `tools/controle_boutons.py` en CI (aucun `<button>` écrit à la main).
@@ -38,7 +48,7 @@ Pilote de la charte commune 0.17.0 (revue des écrans du 20/12/2026, décisions 
 - **Jamais essayé sur la vraie installation** : les liens Plex et Radarr (forme exacte des réponses de `/library/sections/{clé}/all` et de `GET /api/v3/movie`), la commande de recherche de Radarr, le délai × 3 d'une vraie analyse, la migration des vraies corrections, le Journal sur le NAS.
 
 ## 0.6.0 — 19 décembre 2026 (listes repliables)
-- Composant commun `Repliable` (socle 0.15.0, `frontend/src/lib/components/Repliable.svelte`, copie du socle) : les listes de l'appli sont dans un bloc repliable, **ouvert au départ jusqu'à 5 éléments, replié au-delà**, sans mémoire de l'état (choix de Julien du 19/12/2026). Aucun autre comportement, texte ou donnée ne change. Aucun import adapté : `$lib`, `cn` et lucide existent ici.
+- Composant commun `Repliable` (socle 0.15.0, `frontend/src/lib/components/Repliable.svelte`, copie du socle) : les listes de l'appli sont dans un bloc repliable, **ouvert au départ jusqu'à 5 éléments, replié au-delà**, sans mémoire de l'état (choix du propriétaire du 19/12/2026). Aucun autre comportement, texte ou donnée ne change. Aucun import adapté : `$lib`, `cn` et lucide existent ici.
 - Listes passées dans `Repliable` (écran › liste) :
   - Salle › File d'attente des corrections (le titre « File d'attente : n films… » devient l'en-tête du bloc).
   - À traiter › Langue : la liste de la tuile choisie (VFQ écartés, À regarder, VFQ dans le stock, Équipes à exclure), un bloc par tuile.

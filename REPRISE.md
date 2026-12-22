@@ -2,6 +2,8 @@
 
 Fichier à lire en premier dans une nouvelle session, et à mettre à jour à chaque fin de session, dans le même commit que le code. Le dossier de cadrage est `docs/dossier.md` (version 0.2 et écarts de construction en fin de fichier).
 
+> **0.8.0 (22 décembre 2026)** : rattrapage du socle 0.18.1 (boutons à bascule, Journal `maintenir`, heure de copie `maison.heure_copie`) ; détail dans `CHANGELOG.md`. Jamais essayé sur la vraie installation.
+>
 > **0.7.2 (20 décembre 2026)** : bouton du socle 0.17.3 (lien sans pourtour). Jamais essayé sur la vraie installation.
 >
 > **0.7.1 (20 décembre 2026)** : même origine exigée aussi pour « Vérifier » d'une fiche Connexion (`_meme_origine_des_fiches`, après `monter_services`). Jamais essayé sur la vraie installation.
@@ -69,7 +71,7 @@ Partie du socle 0.12.4. Parcours de `FILMS_ROOT`, analyse (ffprobe puis dovi_too
 - 0.5.0 : le bouton de l'écran refuse tout de suite sur un refus général (lecture seule, corbeille, Plex non réglé) ; l'ajout automatique, lui, entre dans la file, qui se met en pause. Un film « échec de correction » ne revient pas dans la file (ni « Tout ajouter ») : rien ne le remet « à corriger » hors d'une nouvelle analyse.
 - 0.5.0 : l'analyse attend tant que la file avance (pas seulement pendant une correction), pour que la file passe d'un film à l'autre sans qu'une analyse longue s'intercale ; elle reprend pendant une pause de la file.
 - Service de Connexion `dossier-films` : à inscrire dans la liste fermée du coffre (Format — 9 Fiches Connexion).
-- Copie nocturne de la base à 02:30 : `maison.HEURES_COPIE` (socle) ne connaît pas Projectionniste, un créneau doit y être réservé (`app/main.py`, `HEURE_COPIE`).
+- ~~Copie nocturne de la base à 02:30 : `maison.HEURES_COPIE` (socle) ne connaît pas Projectionniste, un créneau doit y être réservé (`app/main.py`, `HEURE_COPIE`).~~ Réglé en 0.8.0 : 02:35, heure réservée par le socle.
 - Couleur : rouge velours `#a11734` (à ajouter au tableau de `docs/format.md` du socle).
 - Versions apt de ffmpeg et mkvtoolnix **non figées** (arguments `FFMPEG_APT_VERSION` et `MKVTOOLNIX_APT_VERSION` du Dockerfile, vides) : elles sont celles de l'image Debian à la construction, affichées dans les journaux et dans Réglages. dovi_tool 2.3.4 est figé avec sa somme SHA-256.
 

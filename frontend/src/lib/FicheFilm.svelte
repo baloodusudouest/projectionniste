@@ -3,7 +3,7 @@
   // « #/film/<id> » ; Échap ou « Fermer » revient à l'écran d'où l'on vient (`retour`, géré par l'appli).
   // GET /api/films/{id} : titre, année, IMDb, état, consigne (si à vérifier), raisons, mesures, fichier et dossier,
   // liens « Ouvrir dans Plex / Radarr » (seulement s'ils existent), historique (le journal de ce film), gestes.
-  // Seule la fiche montre l'identifiant IMDb et le nom du fichier (format.md § 11, exception décidée avec Julien).
+  // Seule la fiche montre l'identifiant IMDb et le nom du fichier (format.md § 11, exception décidée avec le propriétaire).
   import { tick } from 'svelte'
   import X from '@lucide/svelte/icons/x'
   import ExternalLink from '@lucide/svelte/icons/external-link'

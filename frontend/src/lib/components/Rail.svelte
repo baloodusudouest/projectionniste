@@ -1,5 +1,6 @@
 <script>
-  // Rail de navigation commun (socle 0.17.0, format.md § 1). PC : rail à gauche ; iPhone : barre d'icônes collée au bord bas.
+  // Rail de navigation commun (socle 0.17.0, format.md § 1). PC : rail à gauche ; iPhone : barre d'icônes collée au bord bas
+  //  (0.17.5 : les entrées se partagent la largeur, `min-w-0 flex-1`, pour que 9 entrées tiennent sur 360 px ; PC inchangé).
   //  Haut du rail : l'icône de l'appli (/icone.svg, la même que sa tuile dans l'Anneau) puis son nom ; dessous, l'emplacement
   //  `contexte` (le bien, l'année de revenus, la soirée…) quand l'appli en a un. Aucun surtitre.
   //  Entrées : À traiter en premier (avec son compteur), les écrans de travail, puis Connexion et Réglages en dernier.
@@ -29,9 +30,9 @@
       href={'#/' + e.page}
       aria-label={e.compteur ? `${e.nom}, ${e.compteur}` : e.nom}
       aria-current={page === e.page ? 'page' : undefined}
-      class="relative flex h-11 items-center gap-2 rounded-full px-4 text-secondaire font-medium text-muted-foreground transition-colors
+      class="relative flex h-11 min-w-0 items-center justify-center gap-2 rounded-full px-0 text-secondaire font-medium text-muted-foreground transition-colors
              hover:text-foreground aria-[current=page]:bg-primary aria-[current=page]:text-primary-foreground
-             md:h-10 md:rounded-lg md:px-3 md:aria-[current=page]:bg-secondary md:aria-[current=page]:text-foreground md:aria-[current=page]:ring-1 md:aria-[current=page]:ring-primary"
+             max-md:flex-1 md:h-10 md:justify-start md:rounded-lg md:px-3 md:aria-[current=page]:bg-secondary md:aria-[current=page]:text-foreground md:aria-[current=page]:ring-1 md:aria-[current=page]:ring-primary"
     >
       <Icone class="size-[1.15rem]" aria-hidden="true" />
       <span class="sr-only md:not-sr-only md:flex-1" aria-hidden={e.compteur ? 'true' : undefined}>{e.nom}</span>

@@ -47,9 +47,6 @@ ETAT: dict = {}
 PUBLIQUES = ("/api/connexion", "/api/session")
 journal = logging.getLogger("projectionniste")
 
-# Heure de Paris de la copie de nuit de la base : maison.HEURES_COPIE ne connaît pas encore Projectionniste.
-# À faire inscrire dans le socle (maison.py ne se retouche pas dans l'appli) ; en attendant, créneau libre à 02:30.
-HEURE_COPIE = "02:30"
 DOSSIER_COPIES = "copies"
 
 # Estimation d'une correction : 45 minutes pour 13 Go. La sonde 0.0.1 mesurait 25 min sur le DS1520+ sans les
@@ -230,7 +227,7 @@ async def cycle(app: FastAPI):
         taches.append(asyncio.create_task(ETAT["journal"].planifier_purge()))
     if cfg.taches_de_fond:
         taches += [asyncio.create_task(moteur.boucle_parcours()), asyncio.create_task(moteur.boucle_analyse()),
-                   asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, HEURE_COPIE)),
+                   asyncio.create_task(maison.planifier_copie(APPLI, [base.chemin], cfg.data / DOSSIER_COPIES, maison.heure_copie(APPLI))),
                    asyncio.create_task(controleur.boucle()), asyncio.create_task(controleur.boucle_stock())]
     ETAT["taches"] = taches
     atelier.brancher(asyncio.get_running_loop(), demarrer=cfg.taches_de_fond)   # file non vide au démarrage : reprise
@@ -290,7 +287,7 @@ async def _lecture_seule(_: Request, exc: LectureSeule):
 # Chaque ligne qui parle d'un film porte son numéro dans `apres` : {"film": 12} (l'historique de la fiche les relit).
 
 def _noter(quoi: str, phrase: str, origine: str = "ecran", film_id: int | None = None, service: str | None = None,
-           avant: dict | None = None, apres: dict | None = None, annulable: bool = False, detail: str | None = None):
+           avant: dict | None = None, apres: dict | None = None, annulable: bool = False, detail: str | None = None, maintenir: bool = False):
     """Écrit au journal ; rend le numéro de la ligne (None si le journal est absent ou en panne : une panne du journal
     n'empêche jamais le geste, il est déjà fait)."""
     j = ETAT.get("journal")
@@ -301,7 +298,8 @@ def _noter(quoi: str, phrase: str, origine: str = "ecran", film_id: int | None =
         if annulable:
             avant = {**(avant or {}), "film": int(film_id)}
     try:
-        return j.ecrire(quoi, phrase, origine, service, avant=avant, apres=apres, annulable=annulable, detail=detail)
+        return j.ecrire(quoi, phrase, origine, service, avant=avant, apres=apres, annulable=annulable, detail=detail,
+                        maintenir=maintenir)
     except Exception as exc:                                       # noqa: BLE001
         journal.warning("geste fait, mais non noté au journal (%s)", maison.message_erreur(exc))
         return None
@@ -512,7 +510,7 @@ def _originaux_a_remettre() -> list[dict]:
 def _tuiles_a_traiter() -> list[dict]:
     """Contrat 4 : les tuiles de l'écran « À traiter », avec le MÊME calcul que l'écran (GET /api/resume :
     `a_traiter`, c'est-à-dire les états sans les films ignorés, puis `langue` de _resume_langue, puis `donnees_ecriture`). Les ids sont ceux des éléments de l'écran. Ne sont pas
-    publiés : « VFQ écartés » et « VFQ dans le stock », qui informent sans rien attendre de Julien."""
+    publiés : « VFQ écartés » et « VFQ dans le stock », qui informent sans rien attendre du propriétaire."""
     c = ETAT["base"].compteurs_a_traiter()          # 0.7.0 : sans les films ignorés
     langue = _resume_langue()
     tuiles = [
@@ -1010,7 +1008,8 @@ async def donner_verdict(film_id: int, request: Request):
            avant={"etat": "a_verifier", "raisons": raisons_avant, "verdict": film["verdict"], "verdict_le": film["verdict_le"],
                   "ignore": bool(film["ignore"])},
            apres={"etat": nouveau["etat"], "verdict": verdict, "ignore": nouveau.get("ignore", bool(film["ignore"])),
-                  "signature": signature}, annulable=True)
+                  "signature": signature}, annulable=True,
+           maintenir=not film["verdict"])     # annuler le premier verdict efface une valeur saisie
     return {"ok": True, "etat": nouveau["etat"], "verdict": verdict, "raisons": nouveau["raisons"]}
 
 

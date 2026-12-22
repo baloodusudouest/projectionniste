@@ -3,7 +3,10 @@ sauvegarde, contrat 3 : fiches « Connexion » communes, /api/maison/services, c
 par l'Anneau, /api/maison/a-traiter), socle 0.17.0 (voir VERSION_SOCLE ;
 0.11.0 : guide facultatif d'une fiche — réglages lus, « Allumer normalement », « En cas de problème », installation ;
 0.17.0 : réglages secrets jamais renvoyés (Reglages(secrets=…), vue(), ValeurRefusee), lire_changelog, état « ok »
-d'une copie réussie relue sur disque au démarrage).
+d'une copie réussie relue sur disque au démarrage ;
+0.18.0 : état « attente » d'une fiche (Services.ajouter(attente=…)), heures de copie de nuit réservées à chaque appli
+0.18.1 : deux bases de même nom et d'extensions différentes (journal.db, journal.sqlite) ont chacune leur copie de nuit
+et repli calculé (heure_copie)).
 
 Fichier de référence : baloodusudouest/socle, app/maison.py. Il est copié TEL QUEL dans chaque appli
 (tools/diffuser_maison.py) ; ne jamais le modifier ailleurs que dans le socle. La dernière ligne porte une
@@ -74,7 +77,7 @@ from pathlib import Path
 
 CONTRAT = 3                   # contrat des fiches « Connexion » (lu par l'Anneau : ne pas changer pour le contrat 4)
 CONTRAT_A_TRAITER = 1         # 0.12.0 : forme de /api/maison/a-traiter (contrat 4)
-VERSION_SOCLE = "0.17.1"      # version du socle d'où vient ce fichier (publiée dans /health : version_socle) ; écrite par tools/diffuser_maison.py
+VERSION_SOCLE = "0.18.1"      # version du socle d'où vient ce fichier (publiée dans /health : version_socle) ; écrite par tools/diffuser_maison.py
 VRAI = {"oui", "1", "true", "yes", "vrai"}
 FAUX = {"non", "0", "false", "no", "faux"}
 
@@ -756,17 +759,45 @@ TACHES = Taches()
 
 # ---------------------------------------------------------------- copie cohérente des bases SQLite (0.9.0)
 
-# Heure de Paris de la copie de nuit, étalée par appli (avant la collecte de l'Anneau à 03:30).
-HEURES_COPIE = {"carnet": "01:00", "gazette": "01:10", "douze-points": "01:20", "sillage": "01:30",
+# Heure de Paris de la copie de nuit, réservée à chaque appli (0.18.0) : jamais deux copies à la même heure. Toutes
+# entre l'export de Paperless (00:30) et la nuit de carnet (03:00), avant la collecte de l'Anneau (03:30) et Watchtower
+# (05:00). Toujours des multiples de 5 minutes : le repli d'une appli absente d'ici n'en prend jamais un.
+# millesime et transhumance (réunies dans Chambre noire) gardent leur place pour leurs anciennes images.
+HEURES_COPIE = {"racines": "00:50", "carnet": "01:00", "gazette": "01:10", "douze-points": "01:20", "sillage": "01:30",
                 "millesime": "01:40", "transhumance": "01:50", "chambre-noire": "02:00", "comptoir": "02:10",
-                "scriptorium": "02:20"}
+                "scriptorium": "02:20", "dime": "02:25", "anneau": "02:30", "projectionniste": "02:35",
+                "kit-urgence": "02:40", "registre": "02:45", "bastide": "02:50", "bac-a-sable": "02:55"}
 TACHE_COPIE = "copie-des-bases"
 _COPIE: dict = {"dossier": None, "dernier": None}
 _COPIE_VERROU = threading.Lock()
 
 
+def heure_copie(appli: str) -> str:
+    """Heure de la copie de nuit d'une appli : la sienne dans HEURES_COPIE ; sinon (0.18.0) une heure calculée sur son
+    nom, toujours la même, entre 01:01 et 02:59 et jamais un multiple de 5 minutes (donc jamais une heure réservée ;
+    deux applis inconnues peuvent en revanche tomber sur la même : les inscrire dans HEURES_COPIE)."""
+    if appli in HEURES_COPIE:
+        return HEURES_COPIE[appli]
+    libres = [f"{h:02d}:{m:02d}" for h in (1, 2) for m in range(60) if m % 5]
+    return libres[int.from_bytes(hashlib.sha256(appli.encode("utf-8")).digest()[:4], "big") % len(libres)]
+
+
 def _nom_copie(chemin) -> str:
     return Path(chemin).stem
+
+
+def _noms_copies(chemins) -> list[str]:
+    """0.18.1 : nom de chaque copie (le nom de la base sans son extension). Deux bases de même nom et d'extensions
+    différentes (journal.db et journal.sqlite) gardent l'extension dans le nom quand elle n'est pas « .db »
+    (journal-sqlite-derniere.db) ; les noms des copies déjà en place ne changent pas."""
+    simples = [_nom_copie(c) for c in chemins]
+    noms = []
+    for c, nom in zip(chemins, simples):
+        suffixe = Path(c).suffix.lower()
+        if simples.count(nom) > 1 and suffixe and suffixe != ".db":
+            nom = f"{nom}-{suffixe.lstrip('.')}"
+        noms.append(nom)
+    return noms
 
 
 def _ecrire_copie_json(dossier: Path, resultat: dict) -> None:
@@ -805,7 +836,7 @@ def copier_bases(chemins, dossier, ouvrir=None) -> dict:
     ouvrir = ouvrir or _ouvrir_sqlite
     dossier = Path(dossier)
     chemins = [Path(c) for c in chemins]
-    noms = [_nom_copie(c) for c in chemins]
+    noms = _noms_copies(chemins)
     if len(set(noms)) != len(noms):
         raise ValueError("deux bases portent le même nom : copies impossibles à distinguer")
     bases = [c.name for c in chemins]
@@ -930,13 +961,16 @@ def prochaine_copie(heure_paris: str, maintenant: datetime | None = None, paris=
 
 async def planifier_copie(appli: str, chemins, dossier, heure_paris: str | None = None, *, dormir=asyncio.sleep,
                           tours: int | None = None, ouvrir=None) -> None:
-    """Boucle de nuit : à l'heure de Paris de l'appli (HEURES_COPIE), copier_bases dans un fil à part, sous la tâche
+    """Boucle de nuit : à l'heure de Paris de l'appli (heure_copie), copier_bases dans un fil à part, sous la tâche
     régulière « copie-des-bases » (24 h) du registre. Une copie ratée est notée (tâche en retard, copie_base ok:
     false) et la boucle continue. À lancer au démarrage : asyncio.create_task(maison.planifier_copie(...)).
     `dormir` et `tours` servent aux tests."""
-    heure = heure_paris or HEURES_COPIE[appli]
+    heure = heure_paris or heure_copie(appli)
     dossier = Path(dossier)
     chemins = [Path(c) for c in chemins]
+    # 0.17.2 (Ultron sur Registre) : le Journal commun (journal.db, à côté de la base de l'appli) est copié lui aussi,
+    # sans que chaque appli ait à l'ajouter ; une appli sans Journal n'a pas ce fichier, il est sauté.
+    jdb = chemins[0].parent / "journal.db" if chemins else None
     TACHES.declarer(TACHE_COPIE, 86400)
     _charger_copie(dossier, [c.name for c in chemins])
     TACHES.amorcer(TACHE_COPIE, _reussite_de(copie_base_etat()))     # 0.17.0 : « ok » si la copie écrite sur disque est récente
@@ -948,7 +982,8 @@ async def planifier_copie(appli: str, chemins, dossier, heure_paris: str | None 
             await dormir(min(reste, 3600))
         try:
             async with TACHES.tour_async(TACHE_COPIE):
-                await asyncio.to_thread(copier_bases, chemins, dossier, ouvrir)
+                liste = chemins + ([jdb] if jdb is not None and jdb not in chemins and jdb.is_file() else [])
+                await asyncio.to_thread(copier_bases, liste, dossier, ouvrir)
         except Exception as exc:       # noqa: BLE001 — la boucle de nuit ne meurt pas d'une copie ratée
             journal.warning("%s : copie des bases ratée (%s)", appli, message_erreur(exc))
         fait += 1
@@ -999,7 +1034,8 @@ def sante(request=None, jeton_commun=None, session_ok: bool = False) -> dict:
 
 # ---------------------------------------------------------------- fiches « Connexion » (contrat 3, 0.10.0)
 
-ETATS_SERVICE = ("repond", "ne_repond_pas", "relie", "pas_relie", "importe", "vide")   # 0.17.1 : importe, vide (source importée)
+ETATS_SERVICE = ("repond", "ne_repond_pas", "relie", "pas_relie", "importe", "vide",   # 0.17.1 : importe, vide (source importée)
+                 "attente")   # 0.18.0 : en attente de l'autre appli ; un Anneau plus ancien le montre « Relié »
 GENRES_SERVICE = ("exterieur", "maison", "source")   # 0.17.1 : source = fichier importé, jamais « Vérifier »
 DELAI_VERIFIER_S = 30          # au plus un essai par service toutes les 30 s ; avant, le dernier résultat revient
 DUREE_ESSAI_S = 8              # un essai plus long est arrêté et compte « ne répond pas »
@@ -1063,7 +1099,7 @@ def _valeur(v):
 class Services:
     """Registre des services extérieurs d'une appli (fiches « Connexion », contrat 3).
 
-    ajouter(id, nom, lit=, ecrit=, regle=, essai=, reglage=, genre=, cible=, geste=, derniere_ecriture=)
+    ajouter(id, nom, lit=, ecrit=, regle=, essai=, reglage=, genre=, cible=, geste=, derniere_ecriture=, attente=)
       id                 identifiant commun (liste du coffre : immich, carnet, home-assistant, icloud…)
       lit, ecrit         phrases montrées telles quelles (« Rien. » si rien n'est écrit)
       regle              booléen ou fonction : le service est-il réglé dans la stack ?
@@ -1077,6 +1113,11 @@ class Services:
                          publie que les noms, jamais les valeurs
       geste              {"id", "nom"} : au plus un geste qui écrit (Synchroniser, Livrer…), porté par l'appli
       derniere_ecriture  fonction rendant une date ISO (ou None) : dernière écriture de l'appli chez ce service
+      attente            (0.18.0) phrase, ou fonction rendant une phrase (ou None) : rien n'est en panne, l'appli attend
+                         l'autre (c'est elle qui vient lire, ou elle n'a pas encore publié une donnée). La phrase dit
+                         quoi ; la fiche passe à l'état « attente » (gris, « En attente »), même après un essai raté :
+                         rendre None dès qu'il n'y a plus rien à attendre, ou quand une panne doit se voir. Sans effet
+                         sur un service pas relié ; interdit pour une source importée.
       guide              (0.11.0) dict ou fonction rendant un dict, pour un service qu'on allume et répare soi-même
                          (PC de calcul, IA du PC) : {"reglages": [{"nom", "valeur"}], "allumer": [phrase],
                          "pannes": [{"signe", "faire": [phrase], "commandes": [ligne]}], "une_fois": [{"texte", "commande"}],
@@ -1098,7 +1139,7 @@ class Services:
     def ajouter(self, id: str, nom: str, *, lit: str, ecrit: str, regle=True, essai=None, reglage: str | None = None,
                 genre: str = "exterieur", cible: str | None = None, geste: dict | None = None,
                 derniere_ecriture=None, guide=None, contenu=None, importe_le=None,
-                reglages_lien=None) -> "Services":
+                reglages_lien=None, attente=None) -> "Services":
         if not _ID_SERVICE.match(id or ""):
             raise ValueError(f"identifiant de service invalide : {id!r}")
         if id in self._def:
@@ -1111,6 +1152,8 @@ class Services:
             raise ValueError("une source importée n'a pas d'essai : elle ne se vérifie pas")
         if genre != "source" and (contenu is not None or importe_le is not None):
             raise ValueError("contenu et importe_le ne vont qu'avec genre='source'")
+        if genre == "source" and attente is not None:
+            raise ValueError("une source importée n'attend personne : elle est « importe » ou « vide »")
         lien = []
         for r in reglages_lien or ():
             cle, nom_r = (r.get("cle"), r.get("nom")) if isinstance(r, dict) else (tuple(r) + (None, None))[:2]
@@ -1121,7 +1164,7 @@ class Services:
         self._def[id] = {"id": id, "nom": nom, "lit": lit, "ecrit": ecrit or "Rien.", "regle": regle, "essai": essai,
                          "reglage": reglage, "genre": genre, "cible": cible, "geste": geste,
                          "derniere_ecriture": derniere_ecriture, "guide": guide, "contenu": contenu,
-                         "importe_le": importe_le, "reglages_lien": lien}
+                         "importe_le": importe_le, "reglages_lien": lien, "attente": attente}
         return self
 
     def ids(self) -> list[str]:
@@ -1143,10 +1186,17 @@ class Services:
             contenu = _valeur(d["contenu"]) if source and d["contenu"] is not None else None
         except Exception:                                 # noqa: BLE001
             contenu = None
+        try:
+            attendu = _valeur(d["attente"]) if regle and d["attente"] is not None else None
+        except Exception:                                 # noqa: BLE001 — illisible : l'état ordinaire
+            attendu = None
+        attendu = nettoyer_detail(attendu) if isinstance(attendu, str) else None
         if source:
             etat = "importe" if isinstance(importe, str) and importe else "vide"
         elif not regle:
             etat = "pas_relie"
+        elif attendu:
+            etat = "attente"
         elif dernier:
             etat = "repond" if dernier.get("ok") else "ne_repond_pas"
         else:
@@ -1161,7 +1211,7 @@ class Services:
             guide = None
         return {"id": id, "nom": d["nom"], "genre": d["genre"], "cible": d["cible"], "etat": etat,
                 "lit": d["lit"], "ecrit": d["ecrit"], "reglage": d["reglage"] if not regle else None,
-                "detail": dernier.get("detail") if regle else None,
+                "detail": (attendu or dernier.get("detail")) if regle else None,
                 "verifie_le": dernier.get("le") if regle else None,
                 "derniere_ecriture": ecriture if isinstance(ecriture, str) else None,
                 "gestes": [dict(d["geste"])] if d["geste"] else [], "guide": guide,
@@ -1478,4 +1528,4 @@ def empreinte_interface(chemin: str | Path) -> tuple[str, str]:
         return "", hashlib.sha256(texte.rstrip("\n").encode("utf-8")).hexdigest()[:16]
     corps, fin = texte.rsplit(MARQUE_INTERFACE, 1)
     return fin.replace("-->", "").strip(), hashlib.sha256(corps.rstrip("\n").encode("utf-8")).hexdigest()[:16]
-# empreinte: 44b2612d4432a98a
+# empreinte: 29bc508abc8dea22

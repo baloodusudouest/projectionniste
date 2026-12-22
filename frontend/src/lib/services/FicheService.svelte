@@ -6,11 +6,12 @@
   // (card, border, muted-foreground, primary, destructive, input).
   //
   // service : une entrée de GET /api/maison/services
-  //   { id, nom, genre, etat (repond | ne_repond_pas | relie | pas_relie | importe | vide), lit, ecrit, reglage, detail,
+  //   { id, nom, genre, etat (repond | ne_repond_pas | relie | pas_relie | importe | vide | attente), lit, ecrit, reglage, detail,
 //     contenu, importe_le, reglages: [{ cle, nom }] (0.17.1),
   //     verifie_le, derniere_ecriture, gestes: [{ id, nom }], guide (0.11.0, facultatif) }
   // guide : { reglages: [{ nom, valeur }], allumer: [phrase], pannes: [{ signe, faire: [phrase], commandes: [ligne] }],
   //           une_fois: [{ texte, commande }], terminal, note } — pour un service qu'on allume et répare soi-même
+  // attente (0.18.0) : voyant gris, « En attente », jamais rouge ; `detail` dit ce qui est attendu
   // onverifier(service) : lance « Vérifier » (contour, ne teste que ce service, n'écrit rien)
   // ongeste(service, geste) : le geste qui écrit (Synchroniser, Livrer…), seul bouton plein de la fiche
   // enCours : « verifier », l'id du geste en cours, ou ''
@@ -31,7 +32,7 @@
     titreNiveau = 2,
   } = $props()
 
-  const MOTS = { repond: 'Répond', ne_repond_pas: 'Ne répond pas', relie: 'Relié', pas_relie: 'Pas relié', importe: 'Importé', vide: 'Rien d’importé' }
+  const MOTS = { repond: 'Répond', ne_repond_pas: 'Ne répond pas', relie: 'Relié', pas_relie: 'Pas relié', importe: 'Importé', vide: 'Rien d’importé', attente: 'En attente' }
   const regle = $derived(service.etat !== 'pas_relie')
   const source = $derived(service.genre === 'source')   // 0.17.1 : fichier importé, jamais « Vérifier »
   const geste = $derived(service.gestes?.[0] ?? null)
@@ -65,7 +66,7 @@
         ? 'bg-primary'
         : service.etat === 'ne_repond_pas'
           ? 'bg-destructive'
-          : service.etat === 'relie'
+          : service.etat === 'relie' || service.etat === 'attente'
             ? 'bg-muted-foreground'
             : 'border-2 border-muted-foreground'}"
     ></span>
@@ -126,10 +127,13 @@
         </Button>
       {/if}
       {#if geste && ongeste}
-        <Button aria-busy={enCours === geste.id} disabled={!!enCours || lectureSeule} onclick={() => ongeste(service, geste)}>
-          {enCours === geste.id ? geste.nom + '…' : geste.nom}
-        </Button>
-        {#if lectureSeule}<span class="text-secondaire text-muted-foreground">Lecture seule : rien n'est écrit.</span>{/if}
+        {#if lectureSeule}
+          <span class="text-secondaire text-muted-foreground">Lecture seule : ce geste est coupé.</span>
+        {:else}
+          <Button aria-busy={enCours === geste.id} disabled={!!enCours} onclick={() => ongeste(service, geste)}>
+            {enCours === geste.id ? geste.nom + '…' : geste.nom}
+          </Button>
+        {/if}
       {/if}
     </div>
   {/if}
@@ -173,4 +177,4 @@
     {#if guide.note}<p class="mt-3 text-petit text-muted-foreground">{guide.note}</p>{/if}
   {/if}
 </article>
-<!-- empreinte: 5b9c72a2879aeb19 -->
+<!-- empreinte: 623e850d438de2fe -->

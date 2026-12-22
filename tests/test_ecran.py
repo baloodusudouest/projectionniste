@@ -529,7 +529,7 @@ def test_verdict_bon_puis_annuler_dans_le_journal(navigateur, adresse, taille):
         ligne_verdict = journal.locator("li", has_text="Verdict sur « Film à vérifier huit six (2030) »").filter(has=page.get_by_role("button", name="Annuler")).first
         ligne_verdict.wait_for()
         assert not ISO.search(texte(ligne_verdict)) and "tt7654321" not in texte(ligne_verdict)
-        ligne_verdict.get_by_role("button", name="Annuler").click()
+        maintenir(page, ligne_verdict.get_by_role("button", name="Annuler"), taille)   # premier verdict : annuler l'efface
         journal.get_by_text("Annulé.").first.wait_for()
         page.goto(adresse + "/#/a-traiter")
         page.get_by_role("group", name="Ce qui attend une décision").get_by_role("button", name="À vérifier : 2").wait_for()

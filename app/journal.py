@@ -4,7 +4,7 @@ présent dans chaque appli) ; FastAPI n'est importé qu'au moment de monter les 
 
 Ce que le journal garde : une ligne par chose faite, en phrase du quotidien (« Message d'accueil modifié »), jamais
 un nom technique ; le texte technique va dans `detail` (replié à l'écran). Chaque ligne dit d'où elle vient :
-  « ecran »        un geste de Julien dans l'appli ;
+  « ecran »        un geste fait à l'écran de l'appli ;
   « automatique »  une tâche de fond (la nuit, toutes les heures) ;
   « externe »      une autre appli, Home Assistant, l'Anneau.
 Jamais de secret ni de valeur personnelle dans `avant` / `apres` : ils ne servent qu'à défaire.
@@ -29,7 +29,10 @@ annuleur décide (celui des réglages est permis, charte § 8) ; un annuleur qui
 Routes (session de l'appli) :
     GET  /api/journal?page=1&origine=ecran|automatique|externe
          -> {"lignes": [{id, le, phrase, origine, service, annulable, annulee, geste, detail}], "total", "page", "pages"}
+            0.18.0, champs présents seulement quand ils sont vrais : "maintenir" (annuler cette ligne efface une donnée :
+            l'écran demande l'appui maintenu) et "geste_maintenir" (une ligne encore annulable du geste le demande)
     POST /api/journal/{id}/annuler           -> {"ok": true, "id", "nouvelle"}            (404 inconnue, 409 refus)
+                                                corps facultatif {"le", "phrase"} : la ligne vue à l'écran ; 409 si changée
     POST /api/journal/geste/{geste}/annuler  -> {"ok": true, "geste", "annulees", "refusees": [phrases]}
 
 UN SEUL WORKER UVICORN (comme maison.py) : le verrou d'annulation vit en mémoire du processus.
@@ -49,7 +52,7 @@ from . import maison
 
 MAX_ID = 2**62                # au-delà : aucune ligne (SQLite refuse les entiers plus grands)
 MAX_PAGE = 100_000
-VERSION_SOCLE = "0.17.1"      # version du socle d'où vient ce fichier ; écrite par tools/diffuser_maison.py
+VERSION_SOCLE = "0.18.1"      # version du socle d'où vient ce fichier ; écrite par tools/diffuser_maison.py
 ORIGINES = ("ecran", "automatique", "externe")
 PAR_PAGE = 50
 JOURS_CONSERVES = 400         # une ligne plus vieille est purgée chaque nuit
@@ -75,7 +78,8 @@ CREATE TABLE IF NOT EXISTS lignes (
     geste     TEXT,
     annulable INTEGER NOT NULL DEFAULT 0,
     annulee   INTEGER NOT NULL DEFAULT 0,
-    detail    TEXT
+    detail    TEXT,
+    maintenir INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS lignes_ts ON lignes (ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS lignes_geste ON lignes (geste);
@@ -149,6 +153,10 @@ class Journal:
         self.chemin.parent.mkdir(parents=True, exist_ok=True)
         with self._connexion() as c:
             c.executescript(SCHEMA)
+        # 0.18.0 : une base créée avant n'a pas la colonne (CREATE TABLE IF NOT EXISTS ne l'ajoute pas)
+        with self._transaction() as c:
+            if "maintenir" not in {r["name"] for r in c.execute("PRAGMA table_info(lignes)")}:
+                c.execute("ALTER TABLE lignes ADD COLUMN maintenir INTEGER NOT NULL DEFAULT 0")
 
     # ------------------------------------------------------------ base
     @contextlib.contextmanager
@@ -177,31 +185,38 @@ class Journal:
 
     @staticmethod
     def _ligne(r: sqlite3.Row) -> dict:
-        return {"id": r["id"], "le": r["le"], "phrase": r["phrase"], "origine": r["origine"], "service": r["service"],
+        ligne = {"id": r["id"], "le": r["le"], "phrase": r["phrase"], "origine": r["origine"], "service": r["service"],
                 "annulable": bool(r["annulable"]) and not r["annulee"], "annulee": bool(r["annulee"]),
                 "geste": r["geste"], "detail": r["detail"]}
+        if r["maintenir"] and ligne["annulable"]:
+            ligne["maintenir"] = True
+        return ligne
 
     # ------------------------------------------------------------ écrire
-    def _inserer(self, c, quoi, phrase, origine, service, avant, apres, geste, annulable, detail, instant=None) -> int:
+    def _inserer(self, c, quoi, phrase, origine, service, avant, apres, geste, annulable, detail, instant=None,
+                 maintenir=False) -> int:
         if origine not in ORIGINES:
             raise ValueError(f"origine « ecran », « automatique » ou « externe » attendue (reçu : {origine!r})")
         instant = instant or self._maintenant()
         cur = c.execute(
-            "INSERT INTO lignes (ts, le, quoi, phrase, origine, service, avant, apres, geste, annulable, detail)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO lignes (ts, le, quoi, phrase, origine, service, avant, apres, geste, annulable, detail, maintenir)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (instant.timestamp(), instant.isoformat(timespec="seconds"), str(quoi or "").strip() or "autre",
              _phrase_propre(phrase), origine, (str(service).strip() or None) if service else None,
-             _json(avant), _json(apres), geste, 1 if annulable else 0, _detail_propre(detail)))
+             _json(avant), _json(apres), geste, 1 if annulable else 0, _detail_propre(detail), 1 if maintenir else 0))
         return int(cur.lastrowid)
 
     def ecrire(self, quoi: str, phrase: str, origine: str, service: str | None = None, avant: dict | None = None,
                apres: dict | None = None, geste: str | None = None, annulable: bool = False,
-               detail: str | None = None) -> int:
+               detail: str | None = None, maintenir: bool = False) -> int:
         """Ajoute une ligne et rend son numéro. `phrase` : en mots du quotidien ; `detail` : texte technique (replié à
-        l'écran). Sans `geste`, la ligne rejoint le geste en cours (`with journal.geste(...)`), s'il y en a un."""
+        l'écran). Sans `geste`, la ligne rejoint le geste en cours (`with journal.geste(...)`), s'il y en a un.
+        `maintenir` (0.18.0) : annuler cette ligne EFFACE une donnée (une valeur qui n'existait pas avant) : à poser par
+        l'appli à l'écriture ; l'écran demande alors l'appui maintenu."""
         geste = geste or _GESTE_COURANT.get()
         with self._transaction() as c:
-            return self._inserer(c, quoi, phrase, origine, service, avant, apres, geste, annulable, detail)
+            return self._inserer(c, quoi, phrase, origine, service, avant, apres, geste, annulable, detail,
+                                 maintenir=maintenir)
 
     @contextlib.contextmanager
     def geste(self, phrase: str, origine: str):
@@ -247,8 +262,14 @@ class Journal:
             for g, n in c.execute(f"SELECT geste, COUNT(*) FROM lignes WHERE annulable = 1 AND annulee = 0 "
                                   f"AND geste IN ({marques}) GROUP BY geste", gestes):
                 compte[g] = n
+        effacent: set = set()
+        if gestes:
+            effacent = {r[0] for r in c.execute(f"SELECT DISTINCT geste FROM lignes WHERE annulable = 1 AND annulee = 0 "
+                                                f"AND maintenir = 1 AND geste IN ({marques})", gestes)}
         for l in lignes:
             l["geste_annulables"] = compte.get(l["geste"], 0) if l["geste"] else 0
+            if l["geste"] in effacent:
+                l["geste_maintenir"] = True
 
     def ligne(self, id: int) -> dict | None:   # noqa: A002
         with self._connexion() as c:
@@ -289,14 +310,19 @@ class Journal:
         return self._inserer(c, "annulation", f"Annulé : {r['phrase']}", "ecran", r["service"], None, None, geste,
                              False, None)
 
-    def annuler(self, id: int) -> dict:   # noqa: A002
+    def annuler(self, id: int, le: str | None = None, phrase: str | None = None) -> dict:   # noqa: A002
         """Défait une ligne. LigneInconnue (404) ; PlusAnnulable (409) avec la phrase à montrer ; LectureSeule si l'appli
-        est en lecture seule (voir `monter`). Rend {"id", "nouvelle"} (le numéro de la ligne « Annulé : … »)."""
+        est en lecture seule (voir `monter`). Rend {"id", "nouvelle"} (le numéro de la ligne « Annulé : … »).
+        0.17.6 : `le` et `phrase` (la date et la phrase de la ligne telles que l'écran les montrait) sont facultatifs
+        pour rester compatible avec les applis pas encore rediffusées ; s'ils sont donnés et ne correspondent plus à la
+        ligne de ce numéro (base restaurée en arrière, onglet resté ouvert), rien n'est touché : PlusAnnulable."""
         with self._verrou_annulation:
             with self._connexion() as c:
                 r = c.execute("SELECT * FROM lignes WHERE id = ?", (int(id),)).fetchone() if 0 < int(id) < MAX_ID else None
             if r is None:
                 raise LigneInconnue("Ligne inconnue.")
+            if (le is not None and str(le) != r["le"]) or (phrase is not None and str(phrase) != r["phrase"]):
+                raise PlusAnnulable("Cette ligne a changé, recharge le Journal.")
             self._defaire(r)
             with self._transaction() as c:
                 nouvelle = self._marquer_annulee(c, r)
@@ -433,6 +459,7 @@ def monter(app, session_ok, exiger_ecriture, journal: Journal | None = None) -> 
     (`journal.exiger_ecriture`) ; le journal lui-même n'interdit rien en lecture seule."""
     from fastapi import APIRouter, HTTPException, Request
     from fastapi.responses import JSONResponse
+    from starlette.concurrency import run_in_threadpool
 
     if _route_fourre_tout(app):
         raise RuntimeError("monter le journal AVANT la route fourre-tout qui sert l'interface (adresse « {…:path} »)")
@@ -477,8 +504,16 @@ def monter(app, session_ok, exiger_ecriture, journal: Journal | None = None) -> 
         return agir(request, lambda j: {"ok": True, **j.annuler_geste(geste)})
 
     @routeur.post("/api/journal/{id}/annuler")
-    def annuler(id: int, request: Request):   # noqa: A002
-        return agir(request, lambda j: {"ok": True, **j.annuler(id)})
+    async def annuler(id: int, request: Request):   # noqa: A002
+        try:                                         # 0.17.6 : corps facultatif {"le", "phrase"} (l'ancien écran n'en envoie pas)
+            corps = await request.json()
+        except Exception:                            # noqa: BLE001 — corps vide ou illisible = appel ancien
+            corps = None
+        corps = corps if isinstance(corps, dict) else {}
+        le = corps.get("le") if isinstance(corps.get("le"), str) else None
+        phrase = corps.get("phrase") if isinstance(corps.get("phrase"), str) else None
+        # 0.17.8 : l'annuleur de l'appli (verrous, écritures chez des services) tourne dans un fil, jamais dans la boucle
+        return await run_in_threadpool(agir, request, lambda j: {"ok": True, **j.annuler(id, le, phrase)})
 
     app.include_router(routeur)
-# empreinte: 35ad2da81d4ac431
+# empreinte: 1cbb27fc444eb3a3

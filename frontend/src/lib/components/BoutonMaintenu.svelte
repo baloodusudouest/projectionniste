@@ -42,6 +42,7 @@
   let minuterie = null
   let retour = null
   let geste = false                     // un appui (souris ou touche) a eu lieu : le clic qui suit est le sien
+  let oubli = null                      // 0.18.0 : minuterie qui oublie ce geste (une seule à la fois)
   let bouton = $state(null)
   let valider = $state(null)
   let racine = $state(null)
@@ -60,12 +61,14 @@
       b.removeEventListener('change', lire)
       clearTimeout(minuterie)
       clearTimeout(retour)
+      clearTimeout(oubli)
     }
   })
 
   const maintien = $derived(fin && !reduit)
 
   function commencer() {
+    clearTimeout(oubli)                  // 0.18.0 : l'oubli d'un appui précédent ne doit pas tomber pendant celui-ci
     if (disabled || tenu || deuxTemps) return
     tenu = true
     annonce = ''
@@ -93,7 +96,7 @@
     commencer()
   }
   // Le clic qui suit un appui est le sien : on l'ignore (600 ms après le relâchement, au plus)
-  function oublierGeste() { setTimeout(() => { geste = false }, 600) }
+  function oublierGeste() { clearTimeout(oubli); oubli = setTimeout(() => { geste = false }, 600) }
   function relache() { arreter(); oublierGeste() }
   // Sortir du bouton pendant l'appui annule (le doigt ou la souris glisse ailleurs : on ne supprime rien)
   function deplace(e) {

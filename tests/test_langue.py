@@ -27,7 +27,7 @@ def a(langue="fre", ietf="", titre=""):
     (a("fre", "", "VFF"), VFF),
     (a("fre", "", "TrueFrench DTS"), VFF),
     (a("fre", "", "Français (France) / Canadian"), VFF),   # VFF dans le titre : doute levé en faveur de VFF
-    (a("fre", "", ""), VFF),                         # choix de Julien : sans précision = VFF
+    (a("fre", "", ""), VFF),                         # choix du propriétaire : sans précision = VFF
     (a("fr", "fr", "Français"), VFF),
     (a("eng", "en-US", "English"), None),
     (a("eng", "", "VFQ"), None),                     # titre trompeur sur une piste anglaise : pas française

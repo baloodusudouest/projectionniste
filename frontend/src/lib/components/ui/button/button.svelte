@@ -9,9 +9,14 @@
 	// - `attente` : le bouton attend une modification (« Enregistrer » tant que rien n'a changé) : pourtour seul,
 	//   jamais un bouton plein grisé. Il reste atteignable au clavier et ne fait rien.
 	// - Une seule hauteur pour toute l'appli (--hauteur-bouton : 44 px sur écran tactile, 40 px sur PC).
+	// - 0.17.9, bouton à bascule (`aria-pressed`) : choisi = fond plein de la couleur de l'appli (--app), texte et icône
+	//   sombres (--app-contraste) ; pas choisi = fond transparent, pourtour, texte et icône à la couleur de l'appli
+	//   (--app, --app-texte). Un bouton sans `aria-pressed` ne change pas. Sortie explicite pour une appli qui garde
+	//   son propre style de sélection : `data-selection="propre"` sur le bouton (les classes ci-dessous ne s'appliquent
+	//   alors pas, et celles de l'appli, même en `@layer components` ou en utilitaire, restent seules).
 	// - Tailles de texte : l'échelle commune seulement (text-secondaire…), jamais une taille au jugé.
 	export const buttonVariants = tv({
-		base: "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 rounded-lg border border-primary bg-clip-padding text-secondaire font-medium focus-visible:ring-3 aria-invalid:ring-3 active:not-aria-[haspopup]:translate-y-px [&_svg:not([class*='size-'])]:size-4 group/button inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-all outline-none select-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+		base: "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 rounded-lg border border-primary bg-clip-padding text-secondaire font-medium focus-visible:ring-3 aria-invalid:ring-3 active:not-aria-[haspopup]:translate-y-px [&_svg:not([class*='size-'])]:size-4 group/button inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-all outline-none select-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 not-data-[selection=propre]:aria-pressed:border-(--app) not-data-[selection=propre]:aria-pressed:bg-(--app) not-data-[selection=propre]:aria-pressed:text-(--app-contraste) not-data-[selection=propre]:aria-pressed:hover:bg-[color-mix(in_oklch,var(--app),white_15%)] not-data-[selection=propre]:aria-pressed:hover:text-(--app-contraste) not-data-[selection=propre]:aria-[pressed=false]:border-(--app) not-data-[selection=propre]:aria-[pressed=false]:bg-transparent not-data-[selection=propre]:aria-[pressed=false]:text-(--app-texte) not-data-[selection=propre]:aria-[pressed=false]:hover:bg-[color-mix(in_oklch,var(--app)_16%,transparent)] not-data-[selection=propre]:aria-[pressed=false]:hover:text-(--app-texte)",
 		variants: {
 			variant: {
 				default: "bg-primary text-primary-foreground hover:bg-primary/80",
@@ -70,6 +75,9 @@
 			attente?: boolean;
 			/** Famille « valider » : retire la coche ajoutée d'office. */
 			sansCoche?: boolean;
+			/** En `attente`, un clic n'est pas avalé en silence : cette phrase s'affiche sous le bouton (role="status"),
+			 *  par exemple « Colle d'abord le homelab. ». Sans `attente`, elle ne sert à rien. */
+			pourquoi?: string;
 		};
 </script>
 
@@ -82,6 +90,7 @@
 		size = "default",
 		attente = false,
 		sansCoche = false,
+		pourquoi = "",
 		ref = $bindable(null),
 		href = undefined,
 		type = "button",
@@ -92,10 +101,16 @@
 	}: ButtonProps = $props();
 
 	// En attente d'une modification, le clic et la validation du formulaire ne font rien.
+	let dite = $state(false);
+	$effect(() => {
+		if (!attente) dite = false; // ce qui manquait est là : la phrase s'efface
+	});
+
 	function clic(e: MouseEvent & { currentTarget: EventTarget & HTMLElement }) {
 		if (attente) {
 			e.preventDefault();
 			e.stopPropagation();
+			if (pourquoi) dite = true;
 			return;
 		}
 		(onclick as ((e: MouseEvent) => void) | undefined)?.(e);
@@ -131,4 +146,7 @@
 		{#if variant === "valider" && !sansCoche}<Check aria-hidden="true" />{/if}
 		{@render children?.()}
 	</button>
+{/if}
+{#if attente && dite && pourquoi}
+	<span role="status" class="w-full basis-full text-secondaire text-muted-foreground">{pourquoi}</span>
 {/if}

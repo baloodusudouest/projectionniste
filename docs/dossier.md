@@ -153,7 +153,7 @@ Décisions prises en codant, sans réécrire ce qui précède :
 - **Variables propres** : `PROJECTIONNISTE_DATA` (dossier de données) et `PROJECTIONNISTE_PORT` (port d'écoute), en plus de `FILMS_ROOT`. Le mot de passe est `MAISON_PASSWORD` (le palier 1 ne lit pas `CARNET_PASSWORD`). `PROJECTIONNISTE_LECTURE_SEULE` n'a pas d'effet au palier 1 : l'appli est toujours en lecture seule.
 - **Pas de réglage d'usage au palier 1** : la sauvegarde nocturne de l'Anneau et « Restaurer » sont branchées, sur une liste de réglages vide.
 - **Service de l'écran Connexion** : identifiant `dossier-films` (à inscrire dans la liste fermée des identifiants du coffre).
-- **Copie nocturne de la base** à 02:30 (heure de Paris), `maison.HEURES_COPIE` ne connaissant pas encore Projectionniste.
+- **Copie nocturne de la base** à 02:35 (heure de Paris), heure réservée par le socle (`maison.HEURES_COPIE`, depuis la 0.8.0).
 - **Estimation du palier 2** : 25 min pour 13 Go, avec des Go de 1024³ octets (comme la sonde).
 - **Couleur** : rouge velours `#a11734` (`oklch(0.46 0.17 17)`), texte crème posé dessus ; le focus utilise une variante plus claire, le rouge sombre n'étant pas assez contrasté sur le fond.
 

@@ -3,7 +3,7 @@
 Pourquoi : Radarr accepte depuis le 12/12/2026 une sortie « MULTi » comme VFF quand son nom ne porte aucune marque
 québécoise. Seul le fichier dit la vérité : ses pistes audio (étiquette IETF `fr-CA` / `fr-FR`, titre de piste).
 
-Choix de Julien (cadrage du 12/12/2026) :
+Choix du propriétaire (cadrage du 12/12/2026) :
 - une piste française sans région ni titre parlant (`fre`, `fra`, `fr`) est **considérée VFF** ;
 - VFF et VFQ ensemble : VFF (la piste VFF est là) ;
 - « VFQ seul » : au moins une piste française québécoise et aucune piste comptée VFF.
@@ -66,7 +66,7 @@ def est_francaise(p: Piste) -> bool:
 def nature_piste(p: Piste) -> str | None:
     """« vfq », « vff » ou None (pas une piste française). L'étiquette IETF l'emporte sur le titre : `fr-CA` est
     québécois même si le titre dit « Français », `fr-FR` est VFF. Sans région : le titre décide, et sans titre parlant
-    la piste compte comme VFF (choix de Julien)."""
+    la piste compte comme VFF (choix du propriétaire)."""
     if not est_francaise(p):
         return None
     ietf = (p.ietf or "").lower()

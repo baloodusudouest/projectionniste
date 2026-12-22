@@ -1,6 +1,6 @@
 <script>
   // Repliable (socle 0.15.0, revu en 0.17.0) : toute liste de l'appli vit dans un bloc, pour ne jamais avoir trop à
-  // faire défiler (choix de Julien du 19/12/2026, précisé le 20/12/2026).
+  // faire défiler (choix du propriétaire du 19/12/2026, précisé le 20/12/2026).
   // - Le TITRE, le NOMBRE d'éléments et les boutons d'en-tête (`actions`) sont TOUJOURS affichés.
   // - La FLÈCHE et le repli n'existent que s'il y a plus de `seuil` éléments (5) AU MONTAGE : le seuil est figé à
   //   l'ouverture de l'écran. Un ajout, une suppression ou un filtre ne fait donc ni apparaître ni disparaître la

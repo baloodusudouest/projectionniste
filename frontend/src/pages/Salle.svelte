@@ -91,6 +91,7 @@
         aria-pressed={filtre === s.etat}
         aria-label="{libelle} : {n}"
         onclick={() => basculer(s.etat)}
+        data-selection="propre"
         class="h-auto min-h-11 border-transparent px-1.5 py-1 text-secondaire aria-pressed:underline aria-pressed:decoration-2"
       ><span class="tabular-nums">{nombre(n)}</span>&nbsp;{libelle}</Button>{#if i < STOCK.length - 1}<span aria-hidden="true">·</span>{/if}
     {/each}
@@ -101,6 +102,7 @@
         aria-pressed={seulIgnores}
         aria-label="{pluriel(resume.a_traiter.ignores, 'ignoré', 'ignorés')} : {resume.a_traiter.ignores}"
         onclick={() => (seulIgnores = !seulIgnores)}
+        data-selection="propre"
         class="h-auto min-h-11 border-transparent px-1.5 py-1 text-secondaire aria-pressed:underline aria-pressed:decoration-2"
       ><span class="tabular-nums">{nombre(resume.a_traiter.ignores)}</span>&nbsp;{pluriel(resume.a_traiter.ignores, 'ignoré', 'ignorés')}</Button>
     {/if}

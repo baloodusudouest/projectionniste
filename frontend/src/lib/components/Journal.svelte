@@ -4,11 +4,13 @@
   // chaque ligne qui peut s'annuler (le serveur refuse si la valeur a changé depuis, et dit pourquoi en une phrase),
   // « Annuler tout » quand plusieurs lignes viennent d'un même geste (lot de nuit), « Détail » replié (le texte technique
   // n'est jamais montré d'emblée). Dates par dates.ts, jamais au format machine.
+  // 0.18.0 : quand annuler EFFACE une donnée (ligne `maintenir`, ou geste `geste_maintenir`), le bouton est un BoutonMaintenu.
   import { onMount } from 'svelte'
   import { api } from '$lib/api.js'
   import { dateHeure } from '$lib/dates.ts'
   import { Button } from '$lib/components/ui/button/index.js'
   import Repliable from '$lib/components/Repliable.svelte'
+  import BoutonMaintenu from '$lib/components/BoutonMaintenu.svelte'
   import Attente from '$lib/components/Attente.svelte'
   import Vide from '$lib/components/Vide.svelte'
 
@@ -71,7 +73,7 @@
   async function annuler(ligne) {
     enCours = { ...enCours, [ligne.id]: true }
     try {
-      await api.post(`/api/journal/${encodeURIComponent(ligne.id)}/annuler`)
+      await api.post(`/api/journal/${encodeURIComponent(ligne.id)}/annuler`, { le: ligne.le, phrase: ligne.phrase })
       messages = { ...messages, [ligne.id]: 'Annulé.' }
       await lire()
       onchange()
@@ -140,9 +142,17 @@
               </div>
               {#if l.annulable && !l.annulee}
                 <div class="flex shrink-0 flex-wrap gap-2">
-                  <Button variant="outline" size="sm" disabled={enCours[l.id]} onclick={() => annuler(l)}>Annuler</Button>
+                  {#if l.maintenir}
+                    <BoutonMaintenu nom="Annuler" forme="bouton" disabled={enCours[l.id]} onconfirme={() => annuler(l)} />
+                  {:else}
+                    <Button variant="outline" size="sm" disabled={enCours[l.id]} onclick={() => annuler(l)}>Annuler</Button>
+                  {/if}
                   {#if l.geste && l.geste_annulables > 1 && premiereDuGeste[l.id]}
-                    <Button variant="outline" size="sm" disabled={enCours[l.id]} onclick={() => annulerGeste(l)}>Annuler les {l.geste_annulables} lignes</Button>
+                    {#if l.geste_maintenir}
+                      <BoutonMaintenu nom={`Annuler les ${l.geste_annulables} lignes`} forme="bouton" disabled={enCours[l.id]} onconfirme={() => annulerGeste(l)} />
+                    {:else}
+                      <Button variant="outline" size="sm" disabled={enCours[l.id]} onclick={() => annulerGeste(l)}>Annuler les {l.geste_annulables} lignes</Button>
+                    {/if}
                   {/if}
                 </div>
               {/if}

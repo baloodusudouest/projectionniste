@@ -348,6 +348,16 @@ def test_verdict_bande_reste_a_traiter_signale(lancer):
     assert (f["verdict"], f["raisons"]) == (None, ["Dolby Vision profil 8.6 : à vérifier."])
 
 
+def test_annuler_un_premier_verdict_demande_un_appui_maintenu(lancer):
+    """Le premier verdict est une saisie qui n'existait pas : l'annuler l'efface. Un changement d'avis, non."""
+    c, _ = lancer()
+    ident = poser("Film A (2030)", "a_verifier", ["Dolby Vision profil 8.6 : à vérifier."], profil=8, compat=6)
+    assert json_(c, f"/api/films/{ident}/verdict", verdict="bande").status_code == 200
+    assert lignes(c)[0]["maintenir"] is True
+    assert json_(c, f"/api/films/{ident}/verdict", verdict="bon").status_code == 200
+    assert not lignes(c)[0].get("maintenir")                              # « bande » → « bon » : l'ancienne valeur revient
+
+
 def test_verdict_refus_et_annulation_seulement_si_inchange(lancer):
     c, _ = lancer()
     ident = poser("Film A (2030)", "correct")
@@ -617,9 +627,9 @@ def test_la_boucle_d_une_heure_relance_l_essai(lancer, monkeypatch):
 def test_sante_changelog_et_fichiers_communs(lancer):
     c, _ = lancer()
     s = c.get("/health").json()
-    assert s["version"] == __version__ and s["version_socle"] == "0.17.1"
-    assert s["fichiers_communs"]["maison"] == {"version_socle": "0.17.1", "retouche": False}
-    assert s["fichiers_communs"]["journal"] == {"version_socle": "0.17.1", "retouche": False}
+    assert s["version"] == __version__ and s["version_socle"] == maison.VERSION_SOCLE
+    assert s["fichiers_communs"]["maison"] == {"version_socle": maison.VERSION_SOCLE, "retouche": False}
+    assert s["fichiers_communs"]["journal"] == {"version_socle": maison.VERSION_SOCLE, "retouche": False}
     log = c.get("/api/changelog").json()
     assert log["version"] == __version__ and 1 <= len(log["versions"]) <= 10 and log["versions"][0]["version"] == __version__
     assert set(log["versions"][0]) == {"version", "date", "titre", "texte"} and log["versions"][0]["texte"].strip()

@@ -98,6 +98,7 @@
     aria-pressed={choisie?.id === t.id}
     aria-label="{t.nom} : {t.nombre}"
     onclick={() => (choix = t.id)}
+    data-selection="propre"
     class="h-auto min-w-0 flex-col items-start justify-between gap-3 rounded-2xl border-border bg-card p-4 text-left whitespace-normal hover:bg-secondary aria-pressed:border-app-texte aria-pressed:bg-secondary md:p-5"
   >
     <span class="etiquette break-words">{t.nom}{#if t.info}<span class="sr-only"> (pour information)</span>{/if}</span>
